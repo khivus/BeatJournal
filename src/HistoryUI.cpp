@@ -30,6 +30,7 @@
 #include "TMPro/TextOverflowModes.hpp"
 #include "TMPro/TextWrappingModes.hpp"
 #include "UnityEngine/CanvasGroup.hpp"
+#include "UnityEngine/Canvas.hpp"
 #include "UnityEngine/Events/UnityAction.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Quaternion.hpp"
@@ -796,7 +797,7 @@ namespace {
 std::unordered_map<PlatformLeaderboardViewController*, std::unique_ptr<JournalPanel>> panels;
 struct ResultsCard {
     UnityW<RectTransform> root;
-    std::vector<std::pair<UnityW<RectTransform>, Vector2>> movedButtons;
+
 };
 std::unordered_map<ResultsViewController*, ResultsCard> resultCards;
 UnityW<SoloFreePlayFlowCoordinator> activeSolo = nullptr;
@@ -865,9 +866,6 @@ Delta relativeDelta(const Attempt& attempt, const std::optional<Attempt>& other,
 void removeResultsCard(ResultsViewController* controller) {
     const auto entry = resultCards.find(controller);
     if (entry == resultCards.end()) return;
-    for (auto& [buttonRect, previousPosition] : entry->second.movedButtons) {
-        if (buttonRect) buttonRect->set_anchoredPosition(previousPosition);
-    }
     if (auto root = entry->second.root) {
         root->get_gameObject()->SetActive(false);
         Object::Destroy(root->get_gameObject());
@@ -875,56 +873,37 @@ void removeResultsCard(ResultsViewController* controller) {
     resultCards.erase(entry);
 }
 
-RectTransform* addResultsCard(ResultsViewController* controller) {
-    constexpr float height = 20.0f;
+RectTransform* addResultsCard(ResultsViewController* controller, float height) {
+    Canvas::ForceUpdateCanvases();
     auto* parent = controller->get_rectTransform().ptr();
     auto view = parent->get_rect();
     const float width = view.width > 2 ? std::min(75.0f, view.width - 2) : 75.0f;
     const float lowerEdge = view.get_yMin() + 1.2f;
-    auto getRect = [](auto control) -> RectTransform* {
-        return control && control->get_gameObject()->get_activeInHierarchy()
-            ? control->template GetComponent<RectTransform*>() : nullptr;
-    };
-    auto edge = [parent](RectTransform* rect, bool upper) {
+    auto bottom = [parent](RectTransform* rect) {
         auto bounds = rect->get_rect();
-        return parent->InverseTransformPoint(rect->TransformPoint(0, upper ? bounds.get_yMax() : bounds.get_yMin(), 0)).y;
+        return parent->InverseTransformPoint(rect->TransformPoint(0, bounds.get_yMin(), 0)).y;
     };
 
-    const std::array buttons{getRect(controller->_restartButton), getRect(controller->_continueButton)};
-    const std::array stats{getRect(controller->_goodCutsPercentageText), getRect(controller->_comboText),
-                           getRect(controller->_scoreText), getRect(controller->_rankText)};
+    // The game can reveal the buttons after the results view activates.
+    auto buttonBounds = [](auto control) -> RectTransform* {
+        return control ? control->template GetComponent<RectTransform*>() : nullptr;
+    };
+    const std::array buttons{buttonBounds(controller->_restartButton), buttonBounds(controller->_continueButton)};
     float buttonBottom = view.get_yMax();
-    float buttonTop = lowerEdge;
-    float statsBottom = view.get_yMax();
     for (auto* buttonRect : buttons) {
-        if (!buttonRect) continue;
-        buttonBottom = std::min(buttonBottom, edge(buttonRect, false));
-        buttonTop = std::max(buttonTop, edge(buttonRect, true));
-    }
-    for (auto* stat : stats) {
-        if (stat) statsBottom = std::min(statsBottom, edge(stat, false));
+        if (buttonRect) buttonBottom = std::min(buttonBottom, bottom(buttonRect));
     }
     constexpr float gap = 1.0f;
-    const float space = buttonBottom - lowerEdge - gap;
-    const float maxShift = std::clamp(statsBottom - buttonTop - gap, 0.0f, 8.0f);
-    const float shift = std::clamp(height - space, 0.0f, maxShift);
-    auto& card = resultCards[controller];
-    if (shift > 0) {
-        const auto worldShift = parent->TransformVector(0, shift, 0);
-        for (auto* buttonRect : buttons) {
-            if (!buttonRect) continue;
-            const auto localShift = buttonRect->get_parent()->InverseTransformVector(worldShift);
-            const auto original = buttonRect->get_anchoredPosition();
-            card.movedButtons.emplace_back(buttonRect, original);
-            buttonRect->set_anchoredPosition({original.x + localShift.x, original.y + localShift.y});
-        }
+    const float fittedHeight = std::min(buttonBottom - lowerEdge - gap, height);
+    if (fittedHeight <= 0) {
+        removeResultsCard(controller);
+        return nullptr;
     }
-    const float scale = std::clamp((space + shift) / height, 0.88f, 1.0f);
-    const float center = std::min(lowerEdge + height * scale / 2, buttonBottom + shift - gap - height * scale / 2)
-        - view.get_center().y;
+    const float scale = fittedHeight / height;
+    const float center = lowerEdge + fittedHeight / 2 - view.get_center().y;
     auto* root = makeRect(parent, "BeatJournalResults", {0, center}, {width, height});
     root->set_localScale({1, scale, 1});
-    card.root = root;
+    resultCards[controller].root = root;
     block(root, backdrop, {0, 0}, {width, height});
     return root;
 }
@@ -938,10 +917,12 @@ void renderResults(ResultsViewController* controller) {
     if (!settings.enhancedResults || !attempt)
         return;
 
-    auto* root = addResultsCard(controller);
+    const auto& comparisons = latestComparison();
+    const bool showComparison = comparisons.previous.has_value();
+    auto* root = addResultsCard(controller, showComparison ? 20.0f : 8.0f);
+    if (!root) return;
     const float width = root->get_rect().width;
     const auto metric = settings.comparisonMetric;
-    const auto& comparisons = latestComparison();
     const auto previous = relativeDelta(*attempt, comparisons.previous, metric);
     const auto personalBest = relativeDelta(*attempt, comparisons.personalBest, metric);
     const auto group = comparisonGroup(*attempt);
@@ -954,7 +935,8 @@ void renderResults(ResultsViewController* controller) {
                         + "   Misses " + integerValue(attempt->misses);
     if (newBest)
         primary += "   ·   New PB";
-    label(root, primary, 3.7f, {0, 6.0f}, {width - 2, 6.4f}, newBest ? amber : neutral);
+    label(root, primary, 3.7f, {0, showComparison ? 6.0f : 0.0f}, {width - 2, 6.4f}, newBest ? amber : neutral);
+    if (!showComparison) return;
 
     auto baseline = "Prev " + coloredDelta(previous) + "   PB " + coloredDelta(personalBest);
     const auto prefix = settings.separateNoFail && group == ComparisonGroup::NoFail ? "No Fail  /  " : "";
