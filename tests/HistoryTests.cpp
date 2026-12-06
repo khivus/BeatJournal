@@ -1,0 +1,316 @@
+#include "History.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+
+using namespace beat_journal;
+namespace fs = std::filesystem;
+
+const MapKey baseMap{"custom_level_SHA1", "sha1:10a6a063", "Standard", 7};
+
+void check(bool condition, std::string_view description) {
+    if (!condition)
+        throw std::runtime_error(std::string(description));
+}
+
+bool near(std::optional<double> value, double expected) {
+    return value && std::abs(*value - expected) < 0.0001;
+}
+
+Attempt makeAttempt(std::string id, std::int64_t timestamp, std::int64_t rawScore,
+                    int cutNotes, int misses) {
+    Attempt result;
+    result.id = std::move(id);
+    result.map = baseMap;
+    result.songName = "Song with tab\tand line\nbreak";
+    result.endedAtMs = timestamp;
+    result.outcome = Outcome::Cleared;
+    result.standard = true;
+    result.score = rawScore + 1;
+    result.rawScore = rawScore;
+    result.maxScore = 1000;
+    result.maxCombo = 12;
+    result.misses = misses;
+    result.badCuts = 1;
+    result.cutNotes = cutNotes;
+    result.totalNotes = 100;
+    result.durationMs = 16000;
+    result.rank = "S";
+    result.fullCombo = false;
+    result.leftAccuracy = 87.61341;
+    result.rightAccuracy = 88.25;
+    result.progress = 100;
+    result.modifiers = "No Arrows\\test";
+    return result;
+}
+
+struct TestDirectory {
+    explicit TestDirectory(const fs::path& parent) {
+        const auto timestamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = parent / ("beat-journal-tests-" + std::to_string(timestamp));
+        check(fs::create_directory(path), "Create isolated test directory");
+    }
+
+    ~TestDirectory() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+
+    fs::path path;
+};
+
+void testPersistence(const fs::path& root) {
+    Store store(root);
+    check(store.load().empty() && store.load(baseMap).empty(), "Empty history");
+    check(store.loadSettings() == Settings{}, "Default settings");
+
+    const auto cleared = makeAttempt("clear/tab\t", 10, 865, 90, 9);
+    auto failed = makeAttempt("fail", 20, 125, 30, 4);
+    failed.outcome = Outcome::Failed;
+    failed.progress = 31.5;
+    failed.rank.clear();
+    auto abandoned = makeAttempt("quit", 30, 330, 51, 5);
+    abandoned.outcome = Outcome::Abandoned;
+    abandoned.badCuts.reset();
+    abandoned.rightAccuracy.reset();
+    auto practice = makeAttempt("practice", 40, 990, 93, 8);
+    practice.practice = true;
+    practice.standard = false;
+    practice.fullCombo.reset();
+    auto changedVersion = makeAttempt("changed-version", 50, 910, 95, 2);
+    changedVersion.map.version = "sha1:changed";
+    auto changedCharacteristic = makeAttempt("changed-mode", 60, 910, 95, 2);
+    changedCharacteristic.map.characteristic = "OneSaber";
+    auto changedDifficulty = makeAttempt("changed-difficulty", 70, 910, 95, 2);
+    changedDifficulty.map.difficulty = 5;
+
+    for (const auto& item : {changedDifficulty, abandoned, practice, cleared, changedVersion,
+                             failed, changedCharacteristic})
+        check(store.append(item), "Append attempt");
+    check(store.append(cleared), "Re-appending a record is idempotent");
+    auto conflict = cleared;
+    conflict.score = 0;
+    check(!store.append(conflict), "Reject a different attempt with the same ID in the same map");
+    auto badRecord = cleared;
+    badRecord.id = "missing-version";
+    badRecord.map.version.clear();
+    check(!store.append(badRecord), "Reject incomplete map identity");
+    badRecord = cleared;
+    badRecord.id = "bad-accuracy";
+    badRecord.leftAccuracy = std::numeric_limits<double>::infinity();
+    check(!store.append(badRecord), "Reject non-finite percentage");
+
+    const Store reopened(root);
+    check(reopened.load(baseMap) == std::vector{cleared, failed, abandoned, practice},
+          "Persist all attempt types and preserve optional values and escaped strings");
+    check(reopened.load().size() == 7, "Load all map partitions");
+    check(reopened.load(changedVersion.map) == std::vector{changedVersion}, "Isolate revisions");
+    check(reopened.load(changedCharacteristic.map) == std::vector{changedCharacteristic},
+          "Isolate characteristics");
+    check(reopened.load(changedDifficulty.map) == std::vector{changedDifficulty},
+          "Isolate difficulties");
+
+    for (const auto& entry : fs::recursive_directory_iterator(root / "attempts")) {
+        if (entry.path().filename() != "6661696c.tsv")
+            continue;
+        std::ofstream(entry.path(), std::ios::trunc) << "torn attempt";
+        fs::copy_file(entry.path().parent_path() / "71756974.tsv",
+                      entry.path().parent_path() / "copied.tsv");
+        fs::copy_file(entry.path().parent_path() / "71756974.tsv",
+                      entry.path().parent_path() / "unfinished.tsv.tmp");
+        break;
+    }
+    check(reopened.load(baseMap) == std::vector{cleared, abandoned, practice},
+          "Skip corrupt, mismatched duplicate and unfinished files independently");
+    check(!store.append(failed), "Preserve an unreadable existing record for recovery");
+    auto next = makeAttempt("next", 80, 800, 90, 5);
+    check(store.append(next), "Corruption does not block new appends");
+    check(reopened.load(baseMap).back() == next, "New attempt survives corrupt predecessor");
+}
+
+void testSettings(const fs::path& root) {
+    Store store(root);
+    Settings settings;
+    settings.columns = {Column::Misses, Column::Accuracy, Column::Date, Column::Modifiers};
+    settings.sort = Sort::BestMetric;
+    settings.sortColumn = Column::Misses;
+    settings.comparisonMetric = Metric::Score;
+    settings.graphMetric = Metric::ClearRate;
+    settings.range = Range::Last50;
+    settings.graphEnabled = false;
+    settings.showPersonalBest = false;
+    settings.showBestAccuracy = false;
+    settings.showBestClearRate = false;
+    settings.showTotalAttempts = false;
+    settings.showFailed = false;
+    settings.showAbandoned = false;
+    settings.showPractice = false;
+    settings.enhancedResults = false;
+    check(store.saveSettings(settings), "Save all settings");
+    check(store.loadSettings() == settings, "Retrieve toggles, ordering, and independent metrics");
+
+    auto invalid = settings;
+    invalid.columns.push_back(Column::Date);
+    check(!store.saveSettings(invalid), "Reject repeated columns");
+    check(store.loadSettings() == settings, "Rejected settings leave valid settings in place");
+    std::ofstream(root / "settings.tsv", std::ios::trunc) << "invalid";
+    check(store.loadSettings() == Settings{}, "Corrupt settings fall back to defaults");
+    check(store.saveSettings(settings), "Valid settings can replace a corrupt file");
+    check(store.loadSettings() == settings, "Re-read recovered settings");
+}
+
+void testConcurrentAppend(const fs::path& root) {
+    const auto shared = makeAttempt("same", 10, 865, 90, 9);
+    std::array<std::future<bool>, 5> writers;
+    for (std::size_t index = 0; index < writers.size(); ++index) {
+        writers[index] = std::async(std::launch::async, [&, index] {
+            Store store(root);
+            const auto own = makeAttempt(std::to_string(index),
+                                         static_cast<std::int64_t>(index + 20), 860, 91, 8);
+            return store.append(shared) && store.append(own);
+        });
+    }
+    for (auto& writer : writers)
+        check(writer.get(), "Concurrent in-process writers complete");
+    check(Store(root).load(baseMap).size() == writers.size() + 1,
+          "Concurrent duplicates remain a single record");
+}
+
+void testMetricsAndComparison() {
+    const auto first = makeAttempt("first", 10, 970, 80, 9);
+    const auto previous = makeAttempt("previous", 20, 890, 91, 2);
+    const auto current = makeAttempt("current", 50, 930, 92, 3);
+    const auto future = makeAttempt("future", 90, 990, 99, 0);
+    auto failed = makeAttempt("failed", 25, 980, 97, 1);
+    failed.outcome = Outcome::Failed;
+    auto abandoned = makeAttempt("abandoned", 30, 980, 97, 1);
+    abandoned.outcome = Outcome::Abandoned;
+    auto practice = makeAttempt("practice", 40, 990, 98, 1);
+    practice.practice = true;
+    auto incompatible = makeAttempt("modifiers", 41, 995, 99, 0);
+    incompatible.standard = false;
+    auto differentMap = makeAttempt("other", 45, 997, 100, 0);
+    differentMap.map.version = "different";
+    const std::vector attempts{future, failed, current, previous, incompatible,
+                               first, differentMap, abandoned, practice};
+
+    check(near(metricValue(current, Metric::Accuracy), 93), "Accuracy uses unmodified score");
+    check(near(metricValue(current, Metric::ClearRate), 92), "Clear rate uses cut notes");
+    check(near(metricValue(failed, Metric::Accuracy), 98), "Metrics survive failed attempts");
+
+    const auto accuracy = compare(attempts, current, Metric::Accuracy);
+    check(accuracy.previous == previous && accuracy.personalBest == first,
+          "Find previous and pre-existing PB by chronology and compatible map");
+    const auto misses = compare(attempts, current, Metric::Misses);
+    check(misses.previous == previous && misses.personalBest == previous, "Fewer misses are better");
+    check(!compare(attempts, failed, Metric::Accuracy).personalBest,
+          "Failed attempts are excluded from standard PB");
+    check(!compare(attempts, practice, Metric::Accuracy).personalBest,
+          "Practice attempts are excluded from standard PB");
+    const auto values = compareEach(attempts, Metric::Accuracy);
+    for (std::size_t index = 0; index < attempts.size(); ++index) {
+        const auto comparison = compare(attempts, attempts[index], Metric::Accuracy);
+        check(values[index].previous == (comparison.previous
+                  ? metricValue(*comparison.previous, Metric::Accuracy) : std::nullopt),
+              "Batch previous values agree with individual comparisons");
+        check(values[index].personalBest == (comparison.personalBest
+                  ? metricValue(*comparison.personalBest, Metric::Accuracy) : std::nullopt),
+              "Batch PB values agree with individual comparisons");
+    }
+
+    auto unknown = current;
+    unknown.maxScore = 0;
+    unknown.totalNotes.reset();
+    check(!metricValue(unknown, Metric::Accuracy) && !metricValue(unknown, Metric::ClearRate),
+          "Unsupported or empty denominators have no percentage");
+    unknown.maxScore = 1;
+    check(!metricValue(unknown, Metric::Accuracy), "Invalid percentages have no value");
+
+    const auto sameMap = query(attempts, baseMap, {});
+    const auto summary = summarize(sameMap);
+    check(summary.total == 8 && summary.cleared == 6 && summary.failed == 1
+              && summary.abandoned == 1 && summary.practice == 1,
+          "Summarize attempts by outcome");
+    check(near(summary.bestAccuracy, 99) && near(summary.bestClearRate, 99)
+              && near(summary.averageClearRate, 90.5),
+          "Summarize accuracy and note clear rate independently across standard clears");
+
+    Settings settings;
+    settings.showFailed = false;
+    settings.showAbandoned = false;
+    settings.showPractice = false;
+    check(query(attempts, baseMap, settings)
+              == std::vector{future, current, incompatible, previous, first},
+          "Hide each attempt type and default to newest");
+    settings.sort = Sort::Oldest;
+    check(query(attempts, baseMap, settings)
+              == std::vector{first, previous, incompatible, current, future},
+          "Sort oldest first");
+    settings.sort = Sort::BestMetric;
+    settings.sortColumn = Column::Misses;
+    check(query(attempts, baseMap, settings)
+              == std::vector{future, incompatible, previous, current, first},
+          "Sort ascending by misses, newest wins ties");
+}
+
+void testGraph() {
+    std::vector<Attempt> attempts;
+    for (int index = 35; index > 0; --index) {
+        attempts.push_back(makeAttempt(std::to_string(index), index, 800, 50 + index, index));
+    }
+    auto practice = makeAttempt("practice", 36, 1000, 100, 0);
+    practice.practice = true;
+    auto failed = makeAttempt("failed", 37, 1000, 100, 0);
+    failed.outcome = Outcome::Failed;
+    attempts.push_back(practice);
+    attempts.push_back(failed);
+
+    Settings settings;
+    settings.graphMetric = Metric::Misses;
+    settings.range = Range::Last10;
+    auto data = graph(attempts, settings);
+    check(data.points.size() == 10 && data.points.front().attemptId == "26"
+              && data.points.back().attemptId == "35",
+          "Chronological graph selects the newest comparable samples only");
+    check(near(data.personalBest, 1), "Historical PB spans beyond plotted range");
+    settings.range = Range::Last25;
+    check(graph(attempts, settings).points.size() == 25, "Last 25 graph");
+    settings.range = Range::Last50;
+    check(graph(attempts, settings).points.size() == 35, "Range handles fewer than 50 samples");
+    settings.range = Range::All;
+    settings.graphMetric = Metric::ClearRate;
+    data = graph(attempts, settings);
+    check(near(data.points.front().value, 51) && near(data.personalBest, 85),
+          "Graph supports clear rate and lower-than-100 PB");
+    settings.showPersonalBest = false;
+    check(!graph(attempts, settings).personalBest, "Hide graph PB line");
+    settings.graphEnabled = false;
+    check(graph(attempts, settings).points.empty(), "Disable graph");
+}
+
+} // namespace
+
+int main(int argc, char** argv) try {
+    const TestDirectory directory(argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path());
+    testPersistence(directory.path / "attempt-store");
+    testSettings(directory.path / "settings-store");
+    testConcurrentAppend(directory.path / "concurrent-store");
+    testMetricsAndComparison();
+    testGraph();
+    std::cout << "Beat Journal history tests passed\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

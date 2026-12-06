@@ -1,0 +1,6 @@
+/build/
+/dist/
+/extern/
+/extern.cmake
+/qpm_defines.cmake
+/mod.json
