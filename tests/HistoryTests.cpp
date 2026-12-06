@@ -129,6 +129,18 @@ void testPersistence(const fs::path& root) {
                       entry.path().parent_path() / "copied.tsv");
         fs::copy_file(entry.path().parent_path() / "71756974.tsv",
                       entry.path().parent_path() / "unfinished.tsv.tmp");
+        const auto practicePath = entry.path().parent_path() / "7072616374696365.tsv";
+        std::ifstream modern(practicePath, std::ios::binary);
+        std::string oldHeader;
+        std::string fields;
+        std::string row;
+        std::getline(modern, oldHeader);
+        std::getline(modern, fields);
+        std::getline(modern, row);
+        modern.close();
+        check(oldHeader == "beat-journal-attempt-v2", "New attempts use the checksummed format");
+        std::ofstream(practicePath, std::ios::binary | std::ios::trunc)
+            << "beat-journal-attempt-v1\n" << fields << '\n' << row << '\n';
         break;
     }
     check(reopened.load(baseMap) == std::vector{cleared, abandoned, practice},
@@ -159,6 +171,25 @@ void testSettings(const fs::path& root) {
     settings.enhancedResults = false;
     check(store.saveSettings(settings), "Save all settings");
     check(store.loadSettings() == settings, "Retrieve toggles, ordering, and independent metrics");
+
+    const auto settingsPath = root / "settings.tsv";
+    std::ifstream modern(settingsPath, std::ios::binary);
+    std::string header;
+    std::string fields;
+    std::string row;
+    std::string checksum;
+    std::getline(modern, header);
+    std::getline(modern, fields);
+    std::getline(modern, row);
+    std::getline(modern, checksum);
+    modern.close();
+    const auto altered = "newest" + row.substr(row.find('\t'));
+    std::ofstream(settingsPath, std::ios::binary | std::ios::trunc)
+        << header << '\n' << fields << '\n' << altered << '\n' << checksum << '\n';
+    check(store.loadSettings() == Settings{}, "Reject valid-looking values after checksum changes");
+    std::ofstream(settingsPath, std::ios::binary | std::ios::trunc)
+        << "beat-journal-settings-v1\n" << fields << '\n' << row << '\n';
+    check(store.loadSettings() == settings, "Read existing settings from the previous schema");
 
     auto invalid = settings;
     invalid.columns.push_back(Column::Date);

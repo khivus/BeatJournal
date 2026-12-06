@@ -33,8 +33,10 @@ namespace {
 using namespace std::string_view_literals;
 namespace fs = std::filesystem;
 
-constexpr auto attemptHeader = "beat-journal-attempt-v1"sv;
-constexpr auto settingsHeader = "beat-journal-settings-v1"sv;
+constexpr auto attemptHeader = "beat-journal-attempt-v2"sv;
+constexpr auto previousAttemptHeader = "beat-journal-attempt-v1"sv;
+constexpr auto settingsHeader = "beat-journal-settings-v2"sv;
+constexpr auto previousSettingsHeader = "beat-journal-settings-v1"sv;
 constexpr auto attemptFields = "id\tlevel_id\tmap_version\tcharacteristic\tdifficulty\tsong_name\t"
     "ended_at_ms\toutcome\tpractice\tstandard\tscore\traw_score\tmax_score\tmax_combo\t"
     "misses\tbad_cuts\tcut_notes\ttotal_notes\tduration_ms\trank\tfull_combo\tleft_accuracy\t"
@@ -214,11 +216,32 @@ bool validSettings(const Settings& settings) {
     return true;
 }
 
+std::string fingerprint(std::string_view text) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const unsigned char byte : text) {
+        hash ^= byte;
+        hash *= 1099511628211ull;
+    }
+    std::string hex(16, '0');
+    for (auto it = hex.rbegin(); it != hex.rend(); ++it) {
+        *it = hexDigits[hash & 0xf];
+        hash >>= 4;
+    }
+    return hex;
+}
+
+std::string record(std::string_view header, std::string_view fields, std::string row) {
+    std::string result;
+    result.reserve(header.size() + fields.size() + row.size() + 20);
+    result.append(header).append("\n").append(fields).append("\n");
+    result.append(row).append("\n").append(fingerprint(row)).append("\n");
+    return result;
+}
+
 std::string attemptText(const Attempt& attempt) {
     std::ostringstream output;
     output.imbue(std::locale::classic());
     output << std::setprecision(std::numeric_limits<double>::max_digits10)
-           << attemptHeader << '\n' << attemptFields << '\n'
            << escape(attempt.id) << '\t' << escape(attempt.map.levelId) << '\t'
            << escape(attempt.map.version) << '\t' << escape(attempt.map.characteristic) << '\t'
            << attempt.map.difficulty << '\t' << escape(attempt.songName) << '\t'
@@ -238,26 +261,30 @@ std::string attemptText(const Attempt& attempt) {
     appendOptional(output, attempt.leftAccuracy);
     appendOptional(output, attempt.rightAccuracy);
     appendOptional(output, attempt.progress);
-    output << '\t' << escape(attempt.modifiers) << '\n';
-    return output.str();
+    output << '\t' << escape(attempt.modifiers);
+    return record(attemptHeader, attemptFields, std::move(output).str());
 }
 
 std::optional<std::string_view> recordLine(std::string_view text, std::string_view header,
-                                           std::string_view fields) {
+                                           std::string_view previousHeader, std::string_view fields) {
     auto lines = split(text, '\n');
-    if (lines.size() != 4 || !lines.back().empty())
+    if (lines.size() < 4 || !lines.back().empty())
         return std::nullopt;
     for (auto& line : lines) {
         if (line.ends_with('\r'))
             line.remove_suffix(1);
     }
-    if (lines[0] != header || lines[1] != fields)
+    if (lines[1] != fields)
+        return std::nullopt;
+    if (lines[0] == previousHeader && lines.size() == 4)
+        return lines[2];
+    if (lines[0] != header || lines.size() != 5 || lines[3] != fingerprint(lines[2]))
         return std::nullopt;
     return lines[2];
 }
 
 std::optional<Attempt> parseAttempt(std::string_view text) {
-    const auto line = recordLine(text, attemptHeader, attemptFields);
+    const auto line = recordLine(text, attemptHeader, previousAttemptHeader, attemptFields);
     if (!line)
         return std::nullopt;
     const auto fields = split(*line, '\t');
@@ -296,8 +323,7 @@ std::optional<Attempt> parseAttempt(std::string_view text) {
 std::string settingsText(const Settings& settings) {
     std::ostringstream output;
     output.imbue(std::locale::classic());
-    output << settingsHeader << '\n' << settingsFields << '\n'
-           << enumName(settings.sort, sortNames) << '\t'
+    output << enumName(settings.sort, sortNames) << '\t'
            << enumName(settings.sortColumn, columnNames) << '\t'
            << enumName(settings.comparisonMetric, metricNames) << '\t'
            << enumName(settings.graphMetric, metricNames) << '\t'
@@ -312,12 +338,11 @@ std::string settingsText(const Settings& settings) {
         output << separator << enumName(column, columnNames);
         separator = ",";
     }
-    output << '\n';
-    return output.str();
+    return record(settingsHeader, settingsFields, std::move(output).str());
 }
 
 Settings parseSettings(std::string_view text) {
-    const auto line = recordLine(text, settingsHeader, settingsFields);
+    const auto line = recordLine(text, settingsHeader, previousSettingsHeader, settingsFields);
     if (!line)
         return {};
     const auto fields = split(*line, '\t');
@@ -420,17 +445,7 @@ std::string mapFolder(const MapKey& map) {
     const auto key = escape(map.levelId) + "\t" + escape(map.version) + "\t"
         + escape(map.characteristic) + "\t" + std::to_string(map.difficulty);
     // Keep directory names short and stable across architectures and processes.
-    std::uint64_t hash = 14695981039346656037ull;
-    for (const unsigned char byte : key) {
-        hash ^= byte;
-        hash *= 1099511628211ull;
-    }
-    std::string result(16, '0');
-    for (auto it = result.rbegin(); it != result.rend(); ++it) {
-        *it = hexDigits[hash & 0xf];
-        hash >>= 4;
-    }
-    return result;
+    return fingerprint(key);
 }
 
 fs::path attemptFilename(const Attempt& attempt) {
