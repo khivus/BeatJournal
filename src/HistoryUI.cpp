@@ -920,7 +920,7 @@ RectTransform* addResultsCard(ResultsViewController* controller) {
     const float scale = std::clamp((space + shift) / height, 0.65f, 1.0f);
     const float center = lowerEdge + height * scale / 2 - view.get_center().y;
     auto* root = makeRect(parent, "BeatJournalResults", {0, center}, {width, height});
-    root->set_localScale({scale, scale, scale});
+    root->set_localScale({1, scale, 1});
     card.root = root;
     block(root, backdrop, {0, 0}, {width, height});
     return root;
@@ -946,17 +946,17 @@ void renderResults(ResultsViewController* controller) {
     const auto best = comparisons.personalBest ? metricValue(*comparisons.personalBest, metric) : std::nullopt;
     const bool newBest = group && value && (!best || (metric == Metric::Misses ? *value < *best : *value > *best));
 
-    std::string primary = "Accuracy " + formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2)
+    std::string primary = "Acc. " + formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2)
                         + "   Clear Rate " + formatValue(metricValue(*attempt, Metric::ClearRate), Metric::ClearRate, 2)
                         + "   Misses " + integerValue(attempt->misses);
     if (newBest)
         primary += "   ·   New PB";
-    label(root, primary, 3.0f, {0, 4.5f}, {width - 2, 4.5f}, newBest ? amber : neutral);
+    label(root, primary, 4.1f, {0, 4.5f}, {width - 2, 6.4f}, newBest ? amber : neutral);
 
     auto baseline = "Prev " + coloredDelta(previous) + "   PB " + coloredDelta(personalBest);
     const auto prefix = settings.separateNoFail && group == ComparisonGroup::NoFail ? "No Fail  /  " : "";
     auto compareText = label(root, prefix + std::string(enumLabel(metric, metrics)) + "   " + baseline,
-                             2.8f, {0, 0}, {width - 2, 4.5f}, muted);
+                             3.65f, {0, 0}, {width - 2, 6.4f}, muted);
     compareText->set_richText(true);
 
     const auto& last = comparisons.previous;
@@ -968,7 +968,7 @@ void renderResults(ResultsViewController* controller) {
     auto combo = deltaText(number(attempt->maxCombo), last ? number(last->maxCombo) : std::nullopt, Metric::Score);
     auto changes = label(root,
         "Since prev   Cuts " + coloredDelta(cuts) + "   Misses " + coloredDelta(misses) + "   Combo " + coloredDelta(combo),
-        2.65f, {0, -4.5f}, {width - 2, 4.5f}, muted);
+        3.5f, {0, -4.5f}, {width - 2, 6.4f}, muted);
     changes->set_richText(true);
 }
 
@@ -991,40 +991,48 @@ void saveSettings(const Settings& settings) {
         logger.error("Could not save Beat Journal settings");
 }
 
-void toggleSetting(Transform* parent, StringW name, const SharedSettings& settings, bool Settings::*member) {
-    BSML::Lite::CreateToggle(parent, name, (*settings).*member, [settings, member](bool on) {
-        (*settings).*member = on;
-        saveSettings(*settings);
-    });
-}
+class SettingsRows {
+public:
+    SettingsRows(Transform* pane, float x = 0, float width = 60) : pane_(pane), x_(x), width_(width) {}
 
-template<class Enum, std::size_t Size>
-void dropdownSetting(Transform* parent, StringW name, const SharedSettings& settings,
-                     Enum Settings::*member, std::array<std::string_view, Size> choices) {
-    const auto current = enumLabel((*settings).*member, choices);
-    BSML::Lite::CreateDropdown(parent, name, current, choices, [settings, member, choices](StringW selected) {
-        const auto value = static_cast<std::string>(selected);
-        const auto found = std::find(choices.begin(), choices.end(), value);
-        if (found != choices.end()) {
-            (*settings).*member = static_cast<Enum>(found - choices.begin());
+    void add(std::string name, std::function<std::string()> value, std::function<void()> change) {
+        const float y = 10.0f - 6.0f * row_++;
+        const float valueWidth = width_ * 0.38f;
+        label(pane_, name, 2.7f, {x_ - valueWidth / 2, y}, {width_ - valueWidth - 2, 5}, neutral, Align::Left);
+        auto display = [value] { return value(); };
+        auto control = std::make_shared<UnityW<Button>>();
+        *control = button(pane_, display(), {x_ + (width_ - valueWidth) / 2, y},
+                          {valueWidth, 4.9f}, [control, display, change] {
+            change();
+            BSML::Lite::SetButtonText(control->ptr(), display());
+        });
+    }
+
+    void toggle(std::string name, const SharedSettings& settings, bool Settings::*member) {
+        add(std::move(name), [settings, member] { return (*settings).*member ? "On" : "Off"; },
+            [settings, member] {
+                (*settings).*member = !((*settings).*member);
+                saveSettings(*settings);
+            });
+    }
+
+    template<class Enum, std::size_t Size>
+    void choices(std::string name, const SharedSettings& settings, Enum Settings::*member,
+                 const std::array<std::string_view, Size>& names) {
+        add(std::move(name), [settings, member, names] {
+            return std::string(enumLabel((*settings).*member, names));
+        }, [settings, member] {
+            (*settings).*member = static_cast<Enum>((static_cast<std::size_t>((*settings).*member) + 1) % Size);
             saveSettings(*settings);
-        }
-    });
-}
+        });
+    }
 
-RectTransform* options(Transform* parent, float x, float width) {
-    auto column = makeRect(parent, "BeatJournalOptions", {x, -3}, {width, 48});
-    auto layout = BSML::Lite::CreateVerticalLayoutGroup(column);
-    auto rect = layout->GetComponent<RectTransform*>();
-    stretch(rect);
-    layout->set_childAlignment(TextAnchor::UpperCenter);
-    layout->set_spacing(0.45f);
-    layout->set_childControlWidth(true);
-    layout->set_childControlHeight(true);
-    layout->set_childForceExpandWidth(true);
-    layout->set_childForceExpandHeight(false);
-    return rect;
-}
+private:
+    Transform* pane_;
+    float x_;
+    float width_;
+    int row_ = 0;
+};
 
 std::function<void()> buildColumnOrder(RectTransform* pane, const SharedSettings& settings) {
     auto active = std::make_shared<std::size_t>(0);
@@ -1069,65 +1077,64 @@ void buildSettingsContent(RectTransform* owner) {
     auto* root = makeRect(owner, "BeatJournalSettings", {0, 0}, {104, 58});
     auto settings = std::make_shared<Settings>(journal->loadSettings());
     label(root, "Beat Journal", 5, {0, 27}, {87, 7}, neutral, Align::Center, true);
-    auto panes = std::to_array<RectTransform*>({
-        makeRect(root, "BeatJournalSummaryOptions", {0, 0}, {104, 58}),
-        makeRect(root, "BeatJournalColumnOptions", {0, 0}, {104, 58}),
-        makeRect(root, "BeatJournalColumnOrder", {0, 0}, {104, 58}),
-        makeRect(root, "BeatJournalGraphOptions", {0, 0}, {104, 58})
-    });
-    const auto refreshOrder = buildColumnOrder(panes[2], settings);
-    constexpr auto tabNames = std::to_array<std::string_view>({"History", "Columns", "Order", "Progress"});
+    constexpr auto names = std::to_array<std::string_view>({"History", "Summary", "Columns", "Order", "Progress"});
+    std::array<RectTransform*, names.size()> panes{};
+    for (auto& pane : panes)
+        pane = makeRect(root, "BeatJournalSettingsPage", {0, 0}, {72, 52});
+    const auto refreshOrder = buildColumnOrder(panes[3], settings);
     for (std::size_t i = 0; i < panes.size(); ++i) {
-        const float x = -36 + 24 * static_cast<int>(i);
-        button(root, tabNames[i], {x, 19.5f}, {22, 6}, [panes, i, refreshOrder] {
+        button(root, names[i], {-29.0f + 14.5f * i, 19.5f}, {14.2f, 5.0f}, [panes, i, refreshOrder] {
             for (std::size_t index = 0; index < panes.size(); ++index)
                 panes[index]->get_gameObject()->SetActive(index == i);
-            if (i == 2) refreshOrder();
+            if (i == 3) refreshOrder();
         });
         panes[i]->get_gameObject()->SetActive(i == 0);
     }
 
-    auto summary = options(panes[0], -26, 48);
-    toggleSetting(summary, "Best Accuracy", settings, &Settings::showBestAccuracy);
-    toggleSetting(summary, "Best Clear Rate", settings, &Settings::showBestClearRate);
-    toggleSetting(summary, "Total Attempts", settings, &Settings::showTotalAttempts);
-    toggleSetting(summary, "Enhance Results", settings, &Settings::enhancedResults);
-    toggleSetting(summary, "Separate No Fail", settings, &Settings::separateNoFail);
-    auto filtering = options(panes[0], 26, 48);
-    toggleSetting(filtering, "Show Failed Attempts", settings, &Settings::showFailed);
-    toggleSetting(filtering, "Show Quit Attempts", settings, &Settings::showAbandoned);
-    toggleSetting(filtering, "Show Practice Attempts", settings, &Settings::showPractice);
-    dropdownSetting(filtering, "Compare By", settings, &Settings::comparisonMetric, metrics);
+    SettingsRows history(panes[0]);
+    history.toggle("Separate No Fail", settings, &Settings::separateNoFail);
+    history.toggle("Show Failed Attempts", settings, &Settings::showFailed);
+    history.toggle("Show Quit Attempts", settings, &Settings::showAbandoned);
+    history.toggle("Show Practice Attempts", settings, &Settings::showPractice);
+    history.choices("Compare By", settings, &Settings::comparisonMetric, metrics);
+    history.choices("Default Sort", settings, &Settings::sort, sorts);
 
-    auto firstColumn = options(panes[1], -26, 48);
-    auto secondColumn = options(panes[1], 26, 48);
+    SettingsRows summary(panes[1]);
+    summary.toggle("Best Accuracy", settings, &Settings::showBestAccuracy);
+    summary.toggle("Best Clear Rate", settings, &Settings::showBestClearRate);
+    summary.toggle("Total Attempts", settings, &Settings::showTotalAttempts);
+    summary.toggle("Enhance Results", settings, &Settings::enhancedResults);
+
+    SettingsRows left(panes[2], -17.5f, 33);
+    SettingsRows right(panes[2], 17.5f, 33);
     for (std::size_t i = 0; i < columnNames.size(); ++i) {
-        auto column = static_cast<Column>(i);
-        auto selected = std::find(settings->columns.begin(), settings->columns.end(), column) != settings->columns.end();
-        BSML::Lite::CreateToggle(i < columnNames.size() / 2 ? firstColumn : secondColumn, columnNames[i], selected,
-            [settings, column](bool on) {
-                std::erase(settings->columns, column);
-                if (on) settings->columns.push_back(column);
+        const auto column = static_cast<Column>(i);
+        auto enabled = [settings, column] {
+            return std::ranges::find(settings->columns, column) != settings->columns.end();
+        };
+        (i < columnNames.size() / 2 ? left : right).add(std::string(columnHeaders[i]),
+            [enabled] { return enabled() ? "On" : "Off"; }, [settings, column, enabled] {
+                if (enabled()) std::erase(settings->columns, column);
+                else settings->columns.push_back(column);
                 saveSettings(*settings);
             });
     }
 
-    auto graphOptions = options(panes[3], -26, 48);
-    toggleSetting(graphOptions, "Show Progress Graph", settings, &Settings::graphEnabled);
-    toggleSetting(graphOptions, "Show Personal Best Line", settings, &Settings::showPersonalBest);
-    dropdownSetting(graphOptions, "Graph Metric", settings, &Settings::graphMetric, metrics);
-    dropdownSetting(graphOptions, "Graph Range", settings, &Settings::range, ranges);
-    auto sorting = options(panes[3], 26, 48);
-    dropdownSetting(sorting, "Default Sort", settings, &Settings::sort, sorts);
-    auto sortChoices = sortedColumnNames;
-    auto found = std::find(sortedColumnChoices.begin(), sortedColumnChoices.end(), settings->sortColumn);
-    auto defaultSort = found == sortedColumnChoices.end() ? sortChoices[0] : sortChoices[found - sortedColumnChoices.begin()];
-    BSML::Lite::CreateDropdown(sorting, "Best Sort Metric", defaultSort, sortChoices, [settings](StringW choice) {
-        const auto found = std::find(sortedColumnNames.begin(), sortedColumnNames.end(), static_cast<std::string>(choice));
-        if (found != sortedColumnNames.end()) {
-            settings->sortColumn = sortedColumnChoices[found - sortedColumnNames.begin()];
-            saveSettings(*settings);
-        }
+    SettingsRows progress(panes[4]);
+    progress.toggle("Show Progress Graph", settings, &Settings::graphEnabled);
+    progress.toggle("Show Personal Best Line", settings, &Settings::showPersonalBest);
+    progress.choices("Graph Metric", settings, &Settings::graphMetric, metrics);
+    progress.choices("Graph Range", settings, &Settings::range, ranges);
+    progress.add("Best Sort Metric", [settings] {
+        const auto found = std::ranges::find(sortedColumnChoices, settings->sortColumn);
+        return std::string(found == sortedColumnChoices.end() ? sortedColumnNames.front()
+            : sortedColumnNames[found - sortedColumnChoices.begin()]);
+    }, [settings] {
+        const auto found = std::ranges::find(sortedColumnChoices, settings->sortColumn);
+        const auto index = found == sortedColumnChoices.end() ? 0u
+            : (static_cast<std::size_t>(found - sortedColumnChoices.begin()) + 1) % sortedColumnChoices.size();
+        settings->sortColumn = sortedColumnChoices[index];
+        saveSettings(*settings);
     });
     button(root, "Restore defaults", {0, -26}, {30, 5.5f}, [root, owner] {
         if (!journal->saveSettings(Settings{})) {
