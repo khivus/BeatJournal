@@ -208,6 +208,9 @@ void testSettings(const fs::path& root) {
     check(store.loadSettings() == Settings{}, "Corrupt settings fall back to defaults");
     check(store.saveSettings(settings), "Valid settings can replace a corrupt file");
     check(store.loadSettings() == settings, "Re-read recovered settings");
+    settings.columns = {Column::Date, Column::MissesAndBadCuts, Column::Accuracy};
+    check(store.saveSettings(settings) && store.loadSettings() == settings,
+          "Persist the combined errors column and its position");
 }
 
 void testConcurrentAppend(const fs::path& root) {

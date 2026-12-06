@@ -57,7 +57,7 @@ constexpr std::array sortNames{"newest"sv, "oldest"sv, "best-metric"sv};
 constexpr std::array rangeNames{"last-10"sv, "last-25"sv, "last-50"sv, "all"sv};
 constexpr std::array columnNames{
     "date"sv, "accuracy"sv, "clear-rate"sv, "misses"sv, "previous"sv, "personal-best"sv,
-    "outcome"sv, "score"sv, "max-combo"sv, "bad-cuts"sv, "modifiers"sv, "duration"sv
+    "outcome"sv, "score"sv, "max-combo"sv, "bad-cuts"sv, "modifiers"sv, "duration"sv, "misses-and-bad-cuts"sv
 };
 
 std::mutex writeMutex;

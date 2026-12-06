@@ -16,6 +16,7 @@ Beat Journal keeps your Beat Saber play history on your Quest. Select a song in 
 - Use **Attempts** and **Progress** in the right-side panel to sort the table, switch the graph metric, or open an attempt for its saved stats. **Leaderboard** returns to the stock panel.
 - Open **Beat Journal** in **Mod Settings** to choose summary stats, history columns and their order, sorting, the comparison metric, graph settings, visible attempt types, and post-level stats. Use **Restore defaults** to reset your settings.
 - A cleared run's results can show changes against the previous comparable attempt and the best comparable result that existed before the run.
+- Turn on **Mod Settings → Beat Journal → Summary → Combine Misses + Bad Cuts** to show both counts in one column. For example, `1 + 2` means one missed note and two bad cuts.
 
 ## How stats are calculated
 

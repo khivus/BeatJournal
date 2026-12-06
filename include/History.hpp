@@ -18,7 +18,7 @@ enum class Sort { Newest, Oldest, BestMetric };
 enum class Range { Last10, Last25, Last50, All };
 enum class Column {
     Date, Accuracy, ClearRate, Misses, Previous, PersonalBest,
-    Outcome, Score, MaxCombo, BadCuts, Modifiers, Duration
+    Outcome, Score, MaxCombo, BadCuts, Modifiers, Duration, MissesAndBadCuts
 };
 
 struct MapKey {

@@ -90,11 +90,11 @@ constexpr auto ranges = std::to_array<std::string_view>({"Last 10", "Last 25", "
 constexpr auto sorts = std::to_array<std::string_view>({"Newest first", "Oldest first", "Best first"});
 constexpr auto columnNames = std::to_array<std::string_view>({
     "Date", "Accuracy", "Clear Rate", "Misses", "Previous Delta", "Personal Best Delta",
-    "Outcome", "Score", "Max Combo", "Bad Cuts", "Modifiers", "Duration"
+    "Outcome", "Score", "Max Combo", "Bad Cuts", "Modifiers", "Duration", "Misses + Bad Cuts"
 });
 constexpr auto columnHeaders = std::to_array<std::string_view>({
     "Date", "Acc.", "Clear Rate", "Misses", "To Prev.", "To PB",
-    "Outcome", "Score", "Combo", "Bad Cuts", "Mods", "Time"
+    "Outcome", "Score", "Combo", "Bad Cuts", "Mods", "Time", "Miss + Bad"
 });
 constexpr auto sortedColumnChoices = std::to_array<Column>({
     Column::Accuracy, Column::ClearRate, Column::Misses, Column::Score,
@@ -308,6 +308,8 @@ Cell tableCell(Column column, const Attempt& attempt, const ComparisonResult& co
         case Column::Score: return {integerValue(attempt.score)};
         case Column::MaxCombo: return {integerValue(attempt.maxCombo)};
         case Column::BadCuts: return {integerValue(attempt.badCuts)};
+        case Column::MissesAndBadCuts:
+            return {integerValue(attempt.misses) + " + " + integerValue(attempt.badCuts)};
         case Column::Modifiers: return {attempt.modifiers.empty() ? "None" : attempt.modifiers};
         case Column::Duration: return {durationText(attempt.durationMs)};
     }
@@ -874,10 +876,10 @@ void removeResultsCard(ResultsViewController* controller) {
 }
 
 RectTransform* addResultsCard(ResultsViewController* controller) {
-    constexpr float height = 14.4f;
+    constexpr float height = 20.0f;
     auto* parent = controller->get_rectTransform().ptr();
     auto view = parent->get_rect();
-    const float width = view.width > 2 ? std::min(92.0f, view.width - 2) : 84.0f;
+    const float width = view.width > 2 ? std::min(75.0f, view.width - 2) : 75.0f;
     const float lowerEdge = view.get_yMin() + 1.2f;
     auto getRect = [](auto control) -> RectTransform* {
         return control && control->get_gameObject()->get_activeInHierarchy()
@@ -917,8 +919,9 @@ RectTransform* addResultsCard(ResultsViewController* controller) {
             buttonRect->set_anchoredPosition({original.x + localShift.x, original.y + localShift.y});
         }
     }
-    const float scale = std::clamp((space + shift) / height, 0.65f, 1.0f);
-    const float center = lowerEdge + height * scale / 2 - view.get_center().y;
+    const float scale = std::clamp((space + shift) / height, 0.88f, 1.0f);
+    const float center = std::min(lowerEdge + height * scale / 2, buttonBottom + shift - gap - height * scale / 2)
+        - view.get_center().y;
     auto* root = makeRect(parent, "BeatJournalResults", {0, center}, {width, height});
     root->set_localScale({1, scale, 1});
     card.root = root;
@@ -951,7 +954,7 @@ void renderResults(ResultsViewController* controller) {
                         + "   Misses " + integerValue(attempt->misses);
     if (newBest)
         primary += "   ·   New PB";
-    label(root, primary, 4.1f, {0, 4.5f}, {width - 2, 6.4f}, newBest ? amber : neutral);
+    label(root, primary, 3.7f, {0, 6.0f}, {width - 2, 6.4f}, newBest ? amber : neutral);
 
     auto baseline = "Prev " + coloredDelta(previous) + "   PB " + coloredDelta(personalBest);
     const auto prefix = settings.separateNoFail && group == ComparisonGroup::NoFail ? "No Fail  /  " : "";
@@ -968,7 +971,7 @@ void renderResults(ResultsViewController* controller) {
     auto combo = deltaText(number(attempt->maxCombo), last ? number(last->maxCombo) : std::nullopt, Metric::Score);
     auto changes = label(root,
         "Since prev   Cuts " + coloredDelta(cuts) + "   Misses " + coloredDelta(misses) + "   Combo " + coloredDelta(combo),
-        3.5f, {0, -4.5f}, {width - 2, 6.4f}, muted);
+        3.5f, {0, -6.0f}, {width - 2, 6.4f}, muted);
     changes->set_richText(true);
 }
 
@@ -1104,15 +1107,34 @@ void buildSettingsContent(RectTransform* owner) {
     summary.toggle("Best Clear Rate", settings, &Settings::showBestClearRate);
     summary.toggle("Total Attempts", settings, &Settings::showTotalAttempts);
     summary.toggle("Enhance Results", settings, &Settings::enhancedResults);
+    auto combined = [settings] {
+        return std::ranges::find(settings->columns, Column::MissesAndBadCuts) != settings->columns.end();
+    };
+    summary.add("Combine Misses + Bad Cuts", [combined] { return combined() ? "On" : "Off"; },
+        [settings, combined] {
+            const bool enabled = combined();
+            const auto from = enabled ? Column::MissesAndBadCuts : Column::Misses;
+            const auto to = enabled ? Column::Misses : Column::MissesAndBadCuts;
+            auto& columns = settings->columns;
+            if (std::ranges::find(columns, to) != columns.end()) {
+                std::erase(columns, from);
+            } else if (const auto position = std::ranges::find(columns, from); position != columns.end()) {
+                *position = to;
+            } else {
+                columns.push_back(to);
+            }
+            saveSettings(*settings);
+        });
 
     SettingsRows left(panes[2], -17.5f, 33);
     SettingsRows right(panes[2], 17.5f, 33);
-    for (std::size_t i = 0; i < columnNames.size(); ++i) {
+    constexpr auto regularColumns = static_cast<std::size_t>(Column::MissesAndBadCuts);
+    for (std::size_t i = 0; i < regularColumns; ++i) {
         const auto column = static_cast<Column>(i);
         auto enabled = [settings, column] {
             return std::ranges::find(settings->columns, column) != settings->columns.end();
         };
-        (i < columnNames.size() / 2 ? left : right).add(std::string(columnHeaders[i]),
+        (i < regularColumns / 2 ? left : right).add(std::string(columnHeaders[i]),
             [enabled] { return enabled() ? "On" : "Off"; }, [settings, column, enabled] {
                 if (enabled()) std::erase(settings->columns, column);
                 else settings->columns.push_back(column);
