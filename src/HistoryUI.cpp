@@ -28,6 +28,7 @@
 #include "TMPro/TextAlignmentOptions.hpp"
 #include "TMPro/TextOverflowModes.hpp"
 #include "TMPro/TextWrappingModes.hpp"
+#include "UnityEngine/CanvasGroup.hpp"
 #include "UnityEngine/Events/UnityAction.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Quaternion.hpp"
@@ -204,6 +205,7 @@ RectTransform* makeRect(Transform* parent, StringW name, Vector2 pos, Vector2 si
     rect->SetParent(parent, false);
     rect->set_anchorMin({0.5f, 0.5f});
     rect->set_anchorMax({0.5f, 0.5f});
+    rect->set_pivot({0.5f, 0.5f});
     rect->set_anchoredPosition(pos);
     rect->set_sizeDelta(size);
     return rect;
@@ -212,13 +214,19 @@ RectTransform* makeRect(Transform* parent, StringW name, Vector2 pos, Vector2 si
 void stretch(RectTransform* rect) {
     rect->set_anchorMin({0, 0});
     rect->set_anchorMax({1, 1});
-    rect->set_sizeDelta({0, 0});
-    rect->set_anchoredPosition({0, 0});
+    rect->set_offsetMin({0, 0});
+    rect->set_offsetMax({0, 0});
 }
 
 HMUI::ImageView* block(Transform* parent, Color color, Vector2 position,
                        Vector2 size, bool raycast = false) {
     auto image = BSML::Lite::CreateImage(parent, nullptr, position, size);
+    auto rect = image->get_rectTransform();
+    rect->set_anchorMin({0.5f, 0.5f});
+    rect->set_anchorMax({0.5f, 0.5f});
+    rect->set_pivot({0.5f, 0.5f});
+    rect->set_anchoredPosition(position);
+    rect->set_sizeDelta(size);
     image->set_color(color);
     image->set_raycastTarget(raycast);
     return image;
@@ -306,6 +314,7 @@ private:
     enum class View { Attempts, Graph, Detail };
 
     void toggle(bool show);
+    void hideLeaderboard(bool hide);
     void render();
     void renderSummary();
     void renderAttempts();
@@ -321,6 +330,7 @@ private:
     UnityW<RectTransform> overlay_;
     UnityW<RectTransform> content_;
     UnityW<RectTransform> body_;
+    std::vector<UnityW<CanvasGroup>> leaderboardMasks_;
     std::optional<MapKey> map_;
     std::string songName_;
     std::string selectedAttempt_;
@@ -340,14 +350,14 @@ JournalPanel::JournalPanel(PlatformLeaderboardViewController* controller) : cont
     auto parent = controller->get_rectTransform().ptr();
     entry_ = button(parent, "Beat Journal", {0, 0}, {23, 6}, [this] { toggle(true); });
     auto entryRect = entry_->GetComponent<RectTransform*>();
-    entryRect->set_anchorMin({0.82f, 0.98f});
-    entryRect->set_anchorMax({0.82f, 0.98f});
-    entryRect->set_anchoredPosition({0, -3.2f});
+    entryRect->set_anchorMin({0.80f, 0.90f});
+    entryRect->set_anchorMax({0.80f, 0.90f});
+    entryRect->set_anchoredPosition({0, 0});
 
     overlay_ = makeRect(parent, "BeatJournalOverlay", {0, 0}, {0, 0});
     stretch(overlay_.ptr());
-    stretch(block(overlay_.ptr(), backdrop, {0, 0}, {0, 0}, true)->get_rectTransform().ptr());
     content_ = makeRect(overlay_.ptr(), "BeatJournalContent", {0, 0}, {panelWidth, panelHeight});
+    block(content_.ptr(), backdrop, {0, 0}, {panelWidth, panelHeight}, true);
     overlay_->get_gameObject()->SetActive(false);
     entry_->get_gameObject()->SetActive(false);
 }
@@ -381,15 +391,43 @@ void JournalPanel::select(std::optional<MapKey> selected, std::string songName) 
     entry_->get_gameObject()->SetActive(!showing_ && map_.has_value());
     if (!map_) {
         overlay_->get_gameObject()->SetActive(false);
+        hideLeaderboard(false);
         return;
     }
     if (showing_ && controller_->get_isInViewControllerHierarchy())
         toggle(true);
 }
 
+void JournalPanel::hideLeaderboard(bool hide) {
+    if (hide) {
+        auto* parent = controller_->get_rectTransform().ptr();
+        for (int index = 0; index < parent->get_childCount(); ++index) {
+            auto* child = parent->GetChild(index).ptr();
+            if (child == overlay_.ptr() || child == entry_->get_transform().ptr())
+                continue;
+            const bool masked = std::ranges::any_of(leaderboardMasks_, [child](UnityW<CanvasGroup> mask) {
+                return mask && mask->get_transform().ptr() == child;
+            });
+            if (!masked) {
+                if (auto* mask = child->get_gameObject()->AddComponent<CanvasGroup*>())
+                    leaderboardMasks_.push_back(mask);
+            }
+        }
+        std::erase_if(leaderboardMasks_, [](const auto& mask) { return !mask; });
+    }
+    for (auto& mask : leaderboardMasks_) {
+        if (!mask) continue;
+        mask->set_alpha(hide ? 0.0f : 1.0f);
+        mask->set_blocksRaycasts(!hide);
+        mask->set_interactable(!hide);
+    }
+}
+
 void JournalPanel::toggle(bool show) {
     showing_ = show;
-    overlay_->get_gameObject()->SetActive(show && map_.has_value());
+    const bool displayJournal = show && map_.has_value();
+    hideLeaderboard(displayJournal);
+    overlay_->get_gameObject()->SetActive(displayJournal);
     entry_->get_gameObject()->SetActive(!show && map_.has_value());
     if (!show || !map_)
         return;
@@ -410,6 +448,7 @@ void JournalPanel::render() {
     }
     body_ = makeRect(content_.ptr(), "BeatJournalPage", {0, 0}, {panelWidth, panelHeight});
     auto parent = body_.ptr();
+    block(parent, card, {0, 26.2f}, {panelWidth - 1.0f, 8.2f});
     label(parent, "Beat Journal", 4.6f, {-12, 26.4f}, {41, 6}, neutral, Align::Left, true);
     button(parent, "Leaderboard", {23, 26.3f}, {21, 5.6f}, [this] { toggle(false); });
 
@@ -756,8 +795,11 @@ MAKE_HOOK_MATCH(BJ_SoloActivated, &SoloFreePlayFlowCoordinator::SinglePlayerLeve
 
 MAKE_HOOK_MATCH(BJ_SoloDeactivated, &SoloFreePlayFlowCoordinator::SinglePlayerLevelSelectionFlowCoordinatorDidDeactivate,
                 void, SoloFreePlayFlowCoordinator* self, bool removedFromHierarchy) {
-    if (activeSolo.ptr() == self)
+    if (activeSolo.ptr() == self) {
+        if (const auto panel = panels.find(self->_platformLeaderboardViewController.ptr()); panel != panels.end())
+            panel->second->select(std::nullopt, {});
         activeSolo = nullptr;
+    }
     BJ_SoloDeactivated(self, removedFromHierarchy);
 }
 
