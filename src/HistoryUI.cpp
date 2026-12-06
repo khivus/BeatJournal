@@ -34,6 +34,8 @@
 #include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rect.hpp"
 #include "UnityEngine/RectTransform.hpp"
+#include "UnityEngine/Sprite.hpp"
+#include "UnityEngine/Texture2D.hpp"
 #include "UnityEngine/UI/ContentSizeFitter.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
@@ -220,7 +222,12 @@ void stretch(RectTransform* rect) {
 
 HMUI::ImageView* block(Transform* parent, Color color, Vector2 position,
                        Vector2 size, bool raycast = false) {
-    auto image = BSML::Lite::CreateImage(parent, nullptr, position, size);
+    static auto* sprite = [] {
+        auto* white = BSML::Lite::TextureToSprite(Texture2D::get_whiteTexture().ptr());
+        if (white) Object::DontDestroyOnLoad(white);
+        return white;
+    }();
+    auto image = BSML::Lite::CreateImage(parent, sprite, position, size);
     auto rect = image->get_rectTransform();
     rect->set_anchorMin({0.5f, 0.5f});
     rect->set_anchorMax({0.5f, 0.5f});
@@ -234,6 +241,7 @@ HMUI::ImageView* block(Transform* parent, Color color, Vector2 position,
 
 Text* label(Transform* parent, StringW value, float font, Vector2 pos, Vector2 size,
             Color color = neutral, Align alignment = Align::Center, bool bold = false) {
+    size.y = std::max(size.y, font * 1.55f);
     auto text = BSML::Lite::CreateText(parent, value, bold ? TMPro::FontStyles::Bold : TMPro::FontStyles::Normal,
                                       font, pos, size);
     text->set_alignment(alignment);

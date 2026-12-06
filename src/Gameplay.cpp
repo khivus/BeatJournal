@@ -20,6 +20,7 @@
 #include "GlobalNamespace/GameplayModifiers.hpp"
 #include "GlobalNamespace/IReadonlyBeatmapData.hpp"
 #include "GlobalNamespace/LevelCompletionResults.hpp"
+#include "GlobalNamespace/MenuTransitionsHelper.hpp"
 #include "GlobalNamespace/NoteData.hpp"
 #include "GlobalNamespace/NoteExecutionRating.hpp"
 #include "GlobalNamespace/PracticeSettings.hpp"
@@ -65,7 +66,6 @@ std::optional<PreparedResult> prepared;
 std::optional<Attempt> latest;
 ComparisonResult latestBaselines;
 const LevelCompletionResults* latestInstance = nullptr;
-bool runOpen = false;
 
 std::string utf8(StringW value) {
     return value ? static_cast<std::string>(value) : std::string{};
@@ -119,14 +119,17 @@ std::string modifierNames(GameplayModifiers* modifiers, PracticeSettings* practi
     return names;
 }
 
+void readMapTotals(IReadonlyBeatmapData* data, NoteStatistics& stats) {
+    if (!data) return;
+    const auto count = data->get_cuttableScoringObjectsCount();
+    if (count >= 0) stats.total = count;
+    const auto maximum = ScoreModel::ComputeMaxMultipliedScoreForBeatmap(data);
+    if (maximum > 0) stats.maximum = maximum;
+}
+
 NoteStatistics readNotes(PrepareLevelCompletionResults* self, LevelCompletionResults* result) {
     NoteStatistics stats;
-    if (auto* data = self->_beatmapData) {
-        const auto count = data->get_cuttableScoringObjectsCount();
-        if (count >= 0) stats.total = count;
-        const auto maximum = ScoreModel::ComputeMaxMultipliedScoreForBeatmap(data);
-        if (maximum > 0) stats.maximum = maximum;
-    }
+    readMapTotals(self->_beatmapData, stats);
 
     // The game already records completed scoring events. Classify those events
     // once, with no callbacks added to scoring or the gameplay update loop.
@@ -174,7 +177,6 @@ Outcome outcomeOf(LevelCompletionResults* result) {
 void saveAttempt(StandardLevelScenesTransitionSetupData* setup, LevelCompletionResults* result) {
     using Mode = GameMode;
     const auto mode = setup->get_gameMode();
-    if (mode != Mode::Solo && mode != Mode::Practice && mode != Mode::Party) return;
     auto* level = setup->get_beatmapLevel();
     if (!level) return;
 
@@ -194,7 +196,9 @@ void saveAttempt(StandardLevelScenesTransitionSetupData* setup, LevelCompletionR
     attempt.modifiers = modifierNames(mods, practice);
 
     const auto score = result->score;
-    const auto stats = prepared && prepared->instance == result ? prepared->notes : NoteStatistics{};
+    auto stats = prepared && prepared->instance == result ? prepared->notes : NoteStatistics{};
+    if (!stats.total)
+        readMapTotals(setup->get_transformedBeatmapData(), stats);
     attempt.score = std::max(0, score.modified);
     attempt.rawScore = std::max(0, score.multiplied);
     attempt.maxScore = stats.maximum;
@@ -221,13 +225,17 @@ void saveAttempt(StandardLevelScenesTransitionSetupData* setup, LevelCompletionR
 
     auto& store = journal();
     latestBaselines = compare(store.load(attempt.map), attempt, store.loadSettings().comparisonMetric);
-    if (!store.append(attempt)) logger.error("Could not save a playthrough to the journal");
+    if (store.append(attempt)) {
+        logger.info("Saved playthrough (outcome {}, scored objects {}/{})",
+                    static_cast<int>(attempt.outcome), attempt.cutNotes.value_or(-1), attempt.totalNotes.value_or(-1));
+    } else {
+        logger.error("Could not save a playthrough to the journal");
+    }
     latest = std::move(attempt);
     latestInstance = result;
 }
 
 MAKE_HOOK_MATCH(GameplayCoreInstalled, &GameplayCoreInstaller::InstallBindings, void, GameplayCoreInstaller* self) {
-    runOpen = true;
     prepared.reset();
     latest.reset();
     latestBaselines = {};
@@ -239,7 +247,7 @@ MAKE_HOOK_MATCH(PrepareResults, &PrepareLevelCompletionResults::FillLevelComplet
                 PrepareLevelCompletionResults* self, LevelCompletionResultsBase::LevelEndStateType state,
                 LevelCompletionResultsBase::LevelEndAction action) {
     auto* result = PrepareResults(self, state, action);
-    if (runOpen && result) {
+    if (result) {
         try {
             prepared = PreparedResult{result, readNotes(self, result)};
         } catch (const std::exception& error) {
@@ -249,17 +257,17 @@ MAKE_HOOK_MATCH(PrepareResults, &PrepareLevelCompletionResults::FillLevelComplet
     return result;
 }
 
-MAKE_HOOK_MATCH(FinishStandardLevel, &StandardLevelScenesTransitionSetupData::Finish, void,
-                StandardLevelScenesTransitionSetupData* self, LevelCompletionResults* result) {
-    if (std::exchange(runOpen, false) && result) {
+MAKE_HOOK_MATCH(FinishStandardLevel, &MenuTransitionsHelper::HandleMainGameSceneDidFinish, void,
+                MenuTransitionsHelper* self, StandardLevelScenesTransitionSetupData* setup, LevelCompletionResults* result) {
+    if (setup && result && result != latestInstance) {
         try {
-            saveAttempt(self, result);
+            saveAttempt(setup, result);
         } catch (const std::exception& error) {
             logger.error("Could not process a playthrough: {}", error.what());
         }
     }
     prepared.reset();
-    FinishStandardLevel(self, result);
+    FinishStandardLevel(self, setup, result);
 }
 } // namespace
 
