@@ -877,7 +877,7 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     Canvas::ForceUpdateCanvases();
     auto* parent = controller->get_rectTransform().ptr();
     auto view = parent->get_rect();
-    const float width = view.width > 2 ? std::min(75.0f, view.width - 2) : 75.0f;
+    const float width = view.width > 2 ? std::min(84.0f, view.width - 2) : 84.0f;
     auto bottom = [parent](RectTransform* rect) {
         auto bounds = rect->get_rect();
         return parent->InverseTransformPoint(rect->TransformPoint(0, bounds.get_yMin(), 0)).y;
@@ -896,7 +896,7 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
         buttonBottom = measuredButton ? std::min(buttonBottom, edge) : edge;
         measuredButton = true;
     }
-    constexpr float gap = 2.0f;
+    constexpr float gap = 3.0f;
     const float center = buttonBottom - gap - height / 2 - view.get_center().y;
     auto* root = makeRect(parent, "BeatJournalResults", {0, center}, {width, height});
     // Keep the original UI scale and place the card outside the results view's clipping bounds.
@@ -918,8 +918,7 @@ void renderResults(ResultsViewController* controller) {
 
     const auto& comparisons = latestComparison();
     const bool showComparison = comparisons.previous.has_value();
-    auto* root = addResultsCard(controller, showComparison ? 20.0f : 8.0f);
-    if (!root) return;
+    auto* root = addResultsCard(controller, showComparison ? 32.0f : 20.0f);
     const float width = root->get_rect().width;
     const auto metric = settings.comparisonMetric;
     const auto previous = relativeDelta(*attempt, comparisons.previous, metric);
@@ -929,18 +928,28 @@ void renderResults(ResultsViewController* controller) {
     const auto best = comparisons.personalBest ? metricValue(*comparisons.personalBest, metric) : std::nullopt;
     const bool newBest = group && value && (!best || (metric == Metric::Misses ? *value < *best : *value > *best));
 
-    std::string primary = "Acc. " + formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2)
-                        + "   Clear Rate " + formatValue(metricValue(*attempt, Metric::ClearRate), Metric::ClearRate, 2)
-                        + "   Misses " + integerValue(attempt->misses);
-    if (newBest)
-        primary += "   ·   New PB";
-    label(root, primary, 3.7f, {0, showComparison ? 6.0f : 0.0f}, {width - 2, 6.4f}, newBest ? amber : neutral);
+    const float top = showComparison ? 16.0f : 10.0f;
+    const float columnWidth = (width - 4.0f) / 3.0f;
+    const auto metricNames = std::to_array<std::string_view>({"Accuracy", "Clear Rate", "Misses"});
+    const std::array values{
+        formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2),
+        formatValue(metricValue(*attempt, Metric::ClearRate), Metric::ClearRate, 2),
+        integerValue(attempt->misses)
+    };
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const float x = (static_cast<float>(i) - 1.0f) * columnWidth;
+        label(root, metricNames[i], 3.0f, {x, top - 3.5f}, {columnWidth - 1, 5}, muted);
+        label(root, values[i], 5.0f, {x, top - 9.0f}, {columnWidth - 1, 8}, neutral, Align::Center, true);
+    }
+    if (newBest && !showComparison)
+        label(root, "New Personal Best", 3.25f, {0, -6.2f}, {width - 4, 5}, amber);
     if (!showComparison) return;
 
     auto baseline = "Prev " + coloredDelta(previous) + "   PB " + coloredDelta(personalBest);
+    if (newBest) baseline += "   <color=#FFD657>New PB</color>";
     const auto prefix = settings.separateNoFail && group == ComparisonGroup::NoFail ? "No Fail  /  " : "";
     auto compareText = label(root, prefix + std::string(enumLabel(metric, metrics)) + "   " + baseline,
-                             3.65f, {0, 0}, {width - 2, 6.4f}, muted);
+                             3.5f, {0, -4.0f}, {width - 4, 6.4f}, neutral);
     compareText->set_richText(true);
 
     const auto& last = comparisons.previous;
@@ -952,7 +961,7 @@ void renderResults(ResultsViewController* controller) {
     auto combo = deltaText(number(attempt->maxCombo), last ? number(last->maxCombo) : std::nullopt, Metric::Score);
     auto changes = label(root,
         "Since prev   Cuts " + coloredDelta(cuts) + "   Misses " + coloredDelta(misses) + "   Combo " + coloredDelta(combo),
-        3.5f, {0, -6.0f}, {width - 2, 6.4f}, muted);
+        3.5f, {0, -11.5f}, {width - 4, 6.4f}, neutral);
     changes->set_richText(true);
 }
 
