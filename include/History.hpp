@@ -13,6 +13,7 @@ namespace beat_journal {
 
 enum class Outcome { Cleared, Failed, Abandoned };
 enum class Metric { Accuracy, ClearRate, Misses, Score };
+enum class ComparisonGroup { Standard, NoFail };
 enum class Sort { Newest, Oldest, BestMetric };
 enum class Range { Last10, Last25, Last50, All };
 enum class Column {
@@ -75,6 +76,7 @@ struct Settings {
     bool showAbandoned = true;
     bool showPractice = true;
     bool enhancedResults = true;
+    bool separateNoFail = false;
 
     bool operator==(const Settings&) const = default;
 };
@@ -131,12 +133,16 @@ private:
 };
 
 std::optional<double> metricValue(const Attempt& attempt, Metric metric);
+std::optional<ComparisonGroup> comparisonGroup(const Attempt& attempt);
+ComparisonGroup latestComparisonGroup(std::span<const Attempt> attempts);
 std::vector<Attempt> query(std::span<const Attempt> attempts, const MapKey& map,
                            const Settings& settings);
 ComparisonResult compare(std::span<const Attempt> attempts, const Attempt& current,
-                         Metric metric);
-std::vector<ComparisonValues> compareEach(std::span<const Attempt> attempts, Metric metric);
-Summary summarize(std::span<const Attempt> attempts);
-GraphData graph(std::span<const Attempt> attempts, const Settings& settings);
+                         Metric metric, bool separateNoFail = false);
+std::vector<ComparisonValues> compareEach(std::span<const Attempt> attempts, Metric metric,
+                                          bool separateNoFail = false);
+Summary summarize(std::span<const Attempt> attempts, std::optional<ComparisonGroup> group = std::nullopt);
+GraphData graph(std::span<const Attempt> attempts, const Settings& settings,
+                std::optional<ComparisonGroup> group = std::nullopt);
 
 } // namespace beat_journal

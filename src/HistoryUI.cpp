@@ -26,6 +26,7 @@
 #include "HMUI/Touchable.hpp"
 #include "HMUI/ViewController.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
+#include "TMPro/TextMeshProUGUI.hpp"
 #include "TMPro/TextOverflowModes.hpp"
 #include "TMPro/TextWrappingModes.hpp"
 #include "UnityEngine/CanvasGroup.hpp"
@@ -84,6 +85,7 @@ const Color red{1, 0.48f, 0.55f, 1};
 Store* journal = nullptr;
 
 constexpr auto metrics = std::to_array<std::string_view>({"Accuracy", "Clear Rate", "Misses", "Score"});
+constexpr auto groupNames = std::to_array<std::string_view>({"Standard", "No Fail"});
 constexpr auto ranges = std::to_array<std::string_view>({"Last 10", "Last 25", "Last 50", "All"});
 constexpr auto sorts = std::to_array<std::string_view>({"Newest first", "Oldest first", "Best first"});
 constexpr auto columnNames = std::to_array<std::string_view>({
@@ -332,6 +334,7 @@ private:
     void renderPager(std::size_t current, std::size_t count,
                      float y, const std::function<void(int)>& change);
     void updateEntries();
+    std::optional<ComparisonGroup> displayedGroup() const;
 
     UnityW<PlatformLeaderboardViewController> controller_;
     UnityW<Button> entry_;
@@ -344,6 +347,7 @@ private:
     std::string selectedAttempt_;
     std::vector<Attempt> attempts_;
     std::vector<Attempt> visible_;
+    std::optional<ComparisonGroup> groupOverride_;
     Settings savedSettings_;
     Settings settings_;
     View view_ = View::Attempts;
@@ -373,6 +377,8 @@ JournalPanel::JournalPanel(PlatformLeaderboardViewController* controller) : cont
 void JournalPanel::onActivate() {
     const auto settings = journal->loadSettings();
     if (settings != savedSettings_) {
+        if (settings.separateNoFail != savedSettings_.separateNoFail)
+            groupOverride_.reset();
         settings_ = settings;
         savedSettings_ = settings;
         page_ = columnPage_ = graphPage_ = 0;
@@ -388,12 +394,18 @@ void JournalPanel::updateEntries() {
     visible_ = map_ ? query(attempts_, *map_, settings_) : std::vector<Attempt>{};
 }
 
+std::optional<ComparisonGroup> JournalPanel::displayedGroup() const {
+    if (!settings_.separateNoFail) return std::nullopt;
+    return groupOverride_ ? *groupOverride_ : latestComparisonGroup(visible_);
+}
+
 void JournalPanel::select(std::optional<MapKey> selected, std::string songName) {
     if (map_ == selected && songName_ == songName)
         return;
     map_ = std::move(selected);
     songName_ = std::move(songName);
     selectedAttempt_.clear();
+    groupOverride_.reset();
     view_ = view_ == View::Detail ? detailOrigin_ : view_;
     page_ = graphPage_ = 0;
     entry_->get_gameObject()->SetActive(!showing_ && map_.has_value());
@@ -468,7 +480,29 @@ void JournalPanel::render() {
         if (map_->difficulty >= 0 && static_cast<std::size_t>(map_->difficulty) < difficulties.size())
             subtitle += "  ·  " + std::string(difficulties[map_->difficulty]);
     }
-    label(parent, subtitle, 2.6f, {0, 21.1f}, {66, 4.5f}, muted, Align::Left);
+    const auto group = displayedGroup();
+    const auto other = group == ComparisonGroup::Standard ? ComparisonGroup::NoFail : ComparisonGroup::Standard;
+    const auto hasGroup = [this](ComparisonGroup candidate) {
+        return std::ranges::any_of(visible_, [candidate](const Attempt& attempt) {
+            return comparisonGroup(attempt) == candidate;
+        });
+    };
+    const bool hasOtherGroup = group && view_ != View::Detail && hasGroup(other);
+    const bool showGroup = view_ != View::Detail && (group == ComparisonGroup::NoFail || hasOtherGroup);
+    const float subtitleWidth = showGroup ? 48.0f : 66.0f;
+    label(parent, subtitle, 2.6f, {-33 + subtitleWidth / 2, 21.1f}, {subtitleWidth, 4.5f}, muted, Align::Left);
+    if (showGroup) {
+        const auto name = enumLabel(*group, groupNames);
+        if (hasOtherGroup) {
+            button(parent, name, {25, 20.9f}, {16, 4.3f}, [this, other] {
+                groupOverride_ = other;
+                graphPage_ = 0;
+                render();
+            });
+        } else {
+            label(parent, name, 2.5f, {25, 21.1f}, {16, 4.3f}, amber);
+        }
+    }
     if (view_ == View::Detail) {
         renderDetail();
         return;
@@ -494,7 +528,7 @@ void JournalPanel::render() {
 
 void JournalPanel::renderSummary() {
     auto parent = body_.ptr();
-    auto summary = summarize(visible_);
+    auto summary = summarize(visible_, displayedGroup());
     std::vector<std::pair<std::string_view, std::string>> cards;
     if (settings_.showBestAccuracy)
         cards.emplace_back("Best Accuracy", formatValue(summary.bestAccuracy, Metric::Accuracy, 2));
@@ -577,7 +611,7 @@ void JournalPanel::renderAttempts() {
         for (std::size_t col = 0; col < columns.size(); ++col) {
             const auto column = columns[col];
             if (!comparison && (column == Column::Previous || column == Column::PersonalBest))
-                comparison = compare(attempts_, attempt, settings_.comparisonMetric);
+                comparison = compare(attempts_, attempt, settings_.comparisonMetric, settings_.separateNoFail);
             auto value = tableCell(column, attempt, comparison.value_or(ComparisonResult{}), settings_.comparisonMetric);
             auto [x, w] = cells[col];
             label(parent, value.label, column == Column::Date ? 2.25f : 2.5f, {x, y}, {w - 0.5f, 4}, value.color);
@@ -609,14 +643,14 @@ void JournalPanel::renderGraph() {
         render();
     });
 
-    const auto data = graph(visible_, settings_);
+    const auto data = graph(visible_, settings_, displayedGroup());
     const auto count = pageCount(data.points.size(), pointsPerPage);
     graphPage_ = std::min(graphPage_, count - 1);
     const auto end = data.points.size() - graphPage_ * pointsPerPage;
     const auto start = end > pointsPerPage ? end - pointsPerPage : 0;
     const auto points = std::span(data.points).subspan(start, end - start);
     if (points.empty() || std::none_of(points.begin(), points.end(), [](const GraphPoint& point) { return point.value.has_value(); })) {
-        label(parent, "No saved values for " + std::string(enumLabel(selectedMetric, metrics)), 3.6f,
+        label(parent, "No comparable clears for " + std::string(enumLabel(selectedMetric, metrics)), 3.2f,
               {0, -10}, {66, 9}, muted);
         renderPager(count - graphPage_ - 1, count, -28.1f, [this](int delta) {
             graphPage_ = static_cast<std::size_t>(static_cast<int>(graphPage_) - delta);
@@ -741,7 +775,7 @@ void JournalPanel::renderDetail() {
     label(parent, "Mods  " + (attempt.modifiers.empty() ? std::string("None") : attempt.modifiers),
           2.35f, {0, -18.6f}, {65, 4}, muted, Align::Left);
 
-    auto comparison = compare(attempts_, attempt, settings_.comparisonMetric);
+    auto comparison = compare(attempts_, attempt, settings_.comparisonMetric, settings_.separateNoFail);
     const auto value = metricValue(attempt, settings_.comparisonMetric);
     auto metric = settings_.comparisonMetric;
     const auto previous = deltaText(value, comparison.previous ? metricValue(*comparison.previous, metric) : std::nullopt, metric);
@@ -758,7 +792,11 @@ namespace beat_journal {
 namespace {
 
 std::unordered_map<PlatformLeaderboardViewController*, std::unique_ptr<JournalPanel>> panels;
-std::unordered_map<ResultsViewController*, UnityW<RectTransform>> resultCards;
+struct ResultsCard {
+    UnityW<RectTransform> root;
+    std::vector<std::pair<UnityW<RectTransform>, Vector2>> movedButtons;
+};
+std::unordered_map<ResultsViewController*, ResultsCard> resultCards;
 UnityW<SoloFreePlayFlowCoordinator> activeSolo = nullptr;
 
 void syncSelection(SoloFreePlayFlowCoordinator* solo, BeatmapKey key) {
@@ -822,51 +860,103 @@ Delta relativeDelta(const Attempt& attempt, const std::optional<Attempt>& other,
     return deltaText(metricValue(attempt, metric), other ? metricValue(*other, metric) : std::nullopt, metric);
 }
 
-void renderResults(ResultsViewController* controller) {
-    std::erase_if(resultCards, [](const auto& card) { return !card.second; });
-    auto& slot = resultCards[controller];
-    if (slot) {
-        slot->get_gameObject()->SetActive(false);
-        Object::Destroy(slot->get_gameObject());
-        slot = nullptr;
+void removeResultsCard(ResultsViewController* controller) {
+    const auto entry = resultCards.find(controller);
+    if (entry == resultCards.end()) return;
+    for (auto& [buttonRect, previousPosition] : entry->second.movedButtons) {
+        if (buttonRect) buttonRect->set_anchoredPosition(previousPosition);
     }
+    if (auto root = entry->second.root) {
+        root->get_gameObject()->SetActive(false);
+        Object::Destroy(root->get_gameObject());
+    }
+    resultCards.erase(entry);
+}
+
+RectTransform* addResultsCard(ResultsViewController* controller) {
+    constexpr float height = 14.4f;
+    auto* parent = controller->get_rectTransform().ptr();
+    auto view = parent->get_rect();
+    const float width = view.width > 2 ? std::min(92.0f, view.width - 2) : 84.0f;
+    const float lowerEdge = view.get_yMin() + 1.2f;
+    auto getRect = [](auto control) -> RectTransform* {
+        return control && control->get_gameObject()->get_activeInHierarchy()
+            ? control->template GetComponent<RectTransform*>() : nullptr;
+    };
+    auto edge = [parent](RectTransform* rect, bool upper) {
+        auto bounds = rect->get_rect();
+        return parent->InverseTransformPoint(rect->TransformPoint(0, upper ? bounds.get_yMax() : bounds.get_yMin(), 0)).y;
+    };
+
+    const std::array buttons{getRect(controller->_restartButton), getRect(controller->_continueButton)};
+    const std::array stats{getRect(controller->_goodCutsPercentageText), getRect(controller->_comboText),
+                           getRect(controller->_scoreText), getRect(controller->_rankText)};
+    float buttonBottom = view.get_yMax();
+    float buttonTop = lowerEdge;
+    float statsBottom = view.get_yMax();
+    for (auto* buttonRect : buttons) {
+        if (!buttonRect) continue;
+        buttonBottom = std::min(buttonBottom, edge(buttonRect, false));
+        buttonTop = std::max(buttonTop, edge(buttonRect, true));
+    }
+    for (auto* stat : stats) {
+        if (stat) statsBottom = std::min(statsBottom, edge(stat, false));
+    }
+    constexpr float gap = 1.0f;
+    const float space = buttonBottom - lowerEdge - gap;
+    const float maxShift = std::clamp(statsBottom - buttonTop - gap, 0.0f, 8.0f);
+    const float shift = std::clamp(height - space, 0.0f, maxShift);
+    auto& card = resultCards[controller];
+    if (shift > 0) {
+        const auto worldShift = parent->TransformVector(0, shift, 0);
+        for (auto* buttonRect : buttons) {
+            if (!buttonRect) continue;
+            const auto localShift = buttonRect->get_parent()->InverseTransformVector(worldShift);
+            const auto original = buttonRect->get_anchoredPosition();
+            card.movedButtons.emplace_back(buttonRect, original);
+            buttonRect->set_anchoredPosition({original.x + localShift.x, original.y + localShift.y});
+        }
+    }
+    const float scale = std::clamp((space + shift) / height, 0.65f, 1.0f);
+    const float center = lowerEdge + height * scale / 2 - view.get_center().y;
+    auto* root = makeRect(parent, "BeatJournalResults", {0, center}, {width, height});
+    root->set_localScale({scale, scale, scale});
+    card.root = root;
+    block(root, backdrop, {0, 0}, {width, height});
+    return root;
+}
+
+void renderResults(ResultsViewController* controller) {
+    std::erase_if(resultCards, [](const auto& card) { return !card.second.root; });
+    removeResultsCard(controller);
 
     const auto settings = journal->loadSettings();
     const auto* attempt = latestResultsFor(controller->_levelCompletionResults);
     if (!settings.enhancedResults || !attempt)
         return;
 
-    auto* parent = controller->get_rectTransform().ptr();
-    float width = std::min(94.0f, parent->get_rect().width);
-    if (width <= 0)
-        width = 84.0f;
-    auto root = makeRect(parent, "BeatJournalResults", {0, 0}, {width, 12.5f});
-    slot = root;
-    root->set_anchorMin({0.5f, 0.0f});
-    root->set_anchorMax({0.5f, 0.0f});
-    root->set_pivot({0.5f, 1.0f});
-    root->set_anchoredPosition({0, -0.8f});
-
-    block(root, backdrop, {0, 0}, {width, 12.5f});
+    auto* root = addResultsCard(controller);
+    const float width = root->get_rect().width;
     const auto metric = settings.comparisonMetric;
     const auto& comparisons = latestComparison();
     const auto previous = relativeDelta(*attempt, comparisons.previous, metric);
     const auto personalBest = relativeDelta(*attempt, comparisons.personalBest, metric);
-    const bool eligible = attempt->standard && !attempt->practice && attempt->outcome == Outcome::Cleared;
+    const auto group = comparisonGroup(*attempt);
     const auto value = metricValue(*attempt, metric);
     const auto best = comparisons.personalBest ? metricValue(*comparisons.personalBest, metric) : std::nullopt;
-    const bool newBest = eligible && value && (!best || (metric == Metric::Misses ? *value < *best : *value > *best));
+    const bool newBest = group && value && (!best || (metric == Metric::Misses ? *value < *best : *value > *best));
 
-    std::string primary = "Beat Journal  ·  Acc " + formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2)
-                        + "   Clear " + formatValue(metricValue(*attempt, Metric::ClearRate), Metric::ClearRate, 2)
+    std::string primary = "Accuracy " + formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2)
+                        + "   Clear Rate " + formatValue(metricValue(*attempt, Metric::ClearRate), Metric::ClearRate, 2)
                         + "   Misses " + integerValue(attempt->misses);
     if (newBest)
         primary += "   ·   New PB";
-    label(root, primary, 3.0f, {0, 3.8f}, {width - 2, 4}, newBest ? amber : neutral);
+    label(root, primary, 3.0f, {0, 4.5f}, {width - 2, 4.5f}, newBest ? amber : neutral);
 
     auto baseline = "Prev " + coloredDelta(previous) + "   PB " + coloredDelta(personalBest);
-    auto compareText = label(root, std::string(enumLabel(metric, metrics)) + "   " + baseline,
-                             2.65f, {0, 0}, {width - 2, 4}, muted);
+    const auto prefix = settings.separateNoFail && group == ComparisonGroup::NoFail ? "No Fail  /  " : "";
+    auto compareText = label(root, prefix + std::string(enumLabel(metric, metrics)) + "   " + baseline,
+                             2.8f, {0, 0}, {width - 2, 4.5f}, muted);
     compareText->set_richText(true);
 
     const auto& last = comparisons.previous;
@@ -878,7 +968,7 @@ void renderResults(ResultsViewController* controller) {
     auto combo = deltaText(number(attempt->maxCombo), last ? number(last->maxCombo) : std::nullopt, Metric::Score);
     auto changes = label(root,
         "Since prev   Cuts " + coloredDelta(cuts) + "   Misses " + coloredDelta(misses) + "   Combo " + coloredDelta(combo),
-        2.5f, {0, -3.9f}, {width - 2, 4}, muted);
+        2.65f, {0, -4.5f}, {width - 2, 4.5f}, muted);
     changes->set_richText(true);
 }
 
@@ -886,6 +976,12 @@ MAKE_HOOK_MATCH(BJ_ResultsActivated, &ResultsViewController::DidActivate, void, 
                 bool firstActivation, bool addedToHierarchy, bool screenSystemEnabling) {
     BJ_ResultsActivated(self, firstActivation, addedToHierarchy, screenSystemEnabling);
     renderResults(self);
+}
+
+MAKE_HOOK_MATCH(BJ_ResultsDeactivated, &ResultsViewController::DidDeactivate, void, ResultsViewController* self,
+                bool removedFromHierarchy, bool screenSystemDisabling) {
+    removeResultsCard(self);
+    BJ_ResultsDeactivated(self, removedFromHierarchy, screenSystemDisabling);
 }
 
 using SharedSettings = std::shared_ptr<Settings>;
@@ -996,6 +1092,7 @@ void buildSettingsContent(RectTransform* owner) {
     toggleSetting(summary, "Best Clear Rate", settings, &Settings::showBestClearRate);
     toggleSetting(summary, "Total Attempts", settings, &Settings::showTotalAttempts);
     toggleSetting(summary, "Enhance Results", settings, &Settings::enhancedResults);
+    toggleSetting(summary, "Separate No Fail", settings, &Settings::separateNoFail);
     auto filtering = options(panes[0], 26, 48);
     toggleSetting(filtering, "Show Failed Attempts", settings, &Settings::showFailed);
     toggleSetting(filtering, "Show Quit Attempts", settings, &Settings::showAbandoned);
@@ -1059,6 +1156,7 @@ void installHistoryUI(Store& store) {
     INSTALL_HOOK(logger, BJ_SoloDeactivated);
     INSTALL_HOOK(logger, BJ_SelectionChanged);
     INSTALL_HOOK(logger, BJ_ResultsActivated);
+    INSTALL_HOOK(logger, BJ_ResultsDeactivated);
 }
 
 } // namespace beat_journal

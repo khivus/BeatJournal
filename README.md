@@ -21,7 +21,7 @@ Beat Journal keeps your Beat Saber play history on your Quest. Select a song in 
 
 **Accuracy** divides the game's multiplied gameplay score by the scoring model's maximum multiplied score for the map. The original results score includes any game modifier adjustments. **Clear Rate** divides successfully cut scoring objects by the map's cuttable scoring-object count. Chains and arcs follow the game's scoring definitions. Bombs and non-scoring objects are excluded from the Clear Rate count. An incomplete attempt's song progress is tracked separately.
 
-Personal-best comparisons and the progression graph use completed, unmodified Solo runs with valid scoring. The journal also records failed, quit, restarted, and practice attempts when the game supplies a result. Quit and restart attempts that end mid-song are marked abandoned. Percentage changes are shown in percentage points.
+Standard clears and clears with only **No Fail** share personal bests, comparisons, and progression by default. Turn on **Mod Settings → Beat Journal → History → Separate No Fail** to keep them in separate groups. The summary and graph then open on the group of your most recent comparable clear. When both groups have attempts, select the group beside the song name to switch. Accuracy uses the raw score. The Score metric uses the game score, including any No Fail penalty. The journal also records failed, quit, restarted, and practice attempts when the game supplies a result. Quit and restart attempts that end mid-song are marked abandoned. Percentage changes are shown in percentage points.
 
 ## Local storage
 

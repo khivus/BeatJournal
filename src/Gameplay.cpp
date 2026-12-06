@@ -224,7 +224,8 @@ void saveAttempt(StandardLevelScenesTransitionSetupData* setup, LevelCompletionR
     }
 
     auto& store = journal();
-    latestBaselines = compare(store.load(attempt.map), attempt, store.loadSettings().comparisonMetric);
+    const auto settings = store.loadSettings();
+    latestBaselines = compare(store.load(attempt.map), attempt, settings.comparisonMetric, settings.separateNoFail);
     if (store.append(attempt)) {
         logger.info("Saved playthrough (outcome {}, scored objects {}/{})",
                     static_cast<int>(attempt.outcome), attempt.cutNotes.value_or(-1), attempt.totalNotes.value_or(-1));

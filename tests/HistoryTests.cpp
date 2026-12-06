@@ -169,6 +169,7 @@ void testSettings(const fs::path& root) {
     settings.showAbandoned = false;
     settings.showPractice = false;
     settings.enhancedResults = false;
+    settings.separateNoFail = true;
     check(store.saveSettings(settings), "Save all settings");
     check(store.loadSettings() == settings, "Retrieve toggles, ordering, and independent metrics");
 
@@ -187,9 +188,17 @@ void testSettings(const fs::path& root) {
     std::ofstream(settingsPath, std::ios::binary | std::ios::trunc)
         << header << '\n' << fields << '\n' << altered << '\n' << checksum << '\n';
     check(store.loadSettings() == Settings{}, "Reject valid-looking values after checksum changes");
+    const auto previousFields = fields.substr(0, fields.rfind('\t'));
+    const auto previousRow = row.substr(0, row.rfind('\t'));
+    auto previousSettings = settings;
+    previousSettings.separateNoFail = false;
     std::ofstream(settingsPath, std::ios::binary | std::ios::trunc)
-        << "beat-journal-settings-v1\n" << fields << '\n' << row << '\n';
-    check(store.loadSettings() == settings, "Read existing settings from the previous schema");
+        << "beat-journal-settings-v1\n" << previousFields << '\n' << previousRow << '\n';
+    check(store.loadSettings() == previousSettings, "Read settings v1 with No Fail separation off");
+    std::ofstream(settingsPath, std::ios::binary | std::ios::trunc)
+        << "beat-journal-settings-v2\n" << previousFields << '\n' << previousRow << "\n84d6e9d6f02e0ffd\n";
+    check(store.loadSettings() == previousSettings, "Read settings v2 with No Fail separation off");
+    check(store.saveSettings(settings), "Write the new No Fail setting after upgrading");
 
     auto invalid = settings;
     invalid.columns.push_back(Column::Date);
@@ -330,6 +339,72 @@ void testGraph() {
     check(graph(attempts, settings).points.empty(), "Disable graph");
 }
 
+void testNoFailComparisons(const fs::path& root) {
+    auto first = makeAttempt("first-no-fail", 10, 123309, 205, 4);
+    first.standard = false;
+    first.modifiers = "No Fail";
+    first.maxScore = 192395;
+    first.totalNotes = 217;
+    auto second = first;
+    second.id = "penalized-no-fail";
+    second.endedAtMs = 20;
+    second.score = 65191;
+    second.rawScore = 130383;
+    second.cutNotes = 196;
+    auto third = second;
+    third.id = "new-no-fail-best";
+    third.endedAtMs = 40;
+    third.score = 181931;
+    third.rawScore = 181931;
+    third.cutNotes = 216;
+    auto standard = makeAttempt("standard", 30, 999, 100, 0);
+    auto differentModifiers = third;
+    differentModifiers.id = "faster-no-fail";
+    differentModifiers.endedAtMs = 50;
+    differentModifiers.modifiers = "No Fail, Faster Song";
+    auto practice = third;
+    practice.id = "practice";
+    practice.endedAtMs = 60;
+    practice.practice = true;
+
+    Store store(root);
+    for (const auto& attempt : {first, second, standard, third, differentModifiers, practice}) {
+        check(store.append(attempt), "Save historical attempts with mixed modifiers");
+    }
+    const auto attempts = store.load(baseMap);
+    check(latestComparisonGroup(attempts) == ComparisonGroup::NoFail,
+          "Use the latest comparable category even when older categories exist");
+    const auto NoFailAccuracy = compare(attempts, third, Metric::Accuracy, true);
+    check(NoFailAccuracy.previous == second && NoFailAccuracy.personalBest == second,
+          "Compare a No Fail clear against the previous No Fail clear using raw accuracy");
+    check(compare(attempts, third, Metric::Score, true).personalBest == first,
+          "Score personal best uses the game score after the No Fail penalty");
+    check(!compare(attempts, standard, Metric::Accuracy, true).personalBest,
+          "Standard history stays independent of No Fail");
+    check(compareEach(attempts, Metric::Accuracy, true)[3].previous == metricValue(second, Metric::Accuracy),
+          "Batch comparisons keep the same category separation");
+    const auto mixed = compare(attempts, third, Metric::Accuracy);
+    check(mixed.previous == standard && mixed.personalBest == standard,
+          "Standard and No Fail clears share their baseline by default");
+    check(compareEach(attempts, Metric::Accuracy)[3].previous == metricValue(standard, Metric::Accuracy),
+          "Batch comparisons mix No Fail and regular clears by default");
+    const auto summary = summarize(attempts, ComparisonGroup::NoFail);
+    check(summary.total == 6 && near(summary.bestAccuracy, 100.0 * 181931 / 192395)
+              && near(summary.bestClearRate, 100.0 * 216 / 217),
+          "Recover No Fail bests without changing saved history records");
+    Settings separated;
+    separated.separateNoFail = true;
+    const auto progression = graph(attempts, separated);
+    check(progression.points.size() == 3 && progression.points.front().attemptId == first.id
+              && progression.points.back().attemptId == third.id
+              && progression.personalBest == metricValue(third, Metric::Accuracy),
+          "Plot every compatible No Fail clear in order");
+    check(graph(attempts, separated, ComparisonGroup::Standard).points.size() == 1,
+          "Switch the graph to the independent standard category");
+    check(graph(attempts, {}).points.size() == 4 && near(summarize(attempts).bestAccuracy, 99.9),
+          "The graph and bests include standard and No Fail clears by default");
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -339,6 +414,7 @@ int main(int argc, char** argv) try {
     testConcurrentAppend(directory.path / "concurrent-store");
     testMetricsAndComparison();
     testGraph();
+    testNoFailComparisons(directory.path / "no-fail-store");
     std::cout << "Beat Journal history tests passed\n";
     return 0;
 } catch (const std::exception& error) {

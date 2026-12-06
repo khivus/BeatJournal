@@ -35,15 +35,17 @@ namespace fs = std::filesystem;
 
 constexpr auto attemptHeader = "beat-journal-attempt-v2"sv;
 constexpr auto previousAttemptHeader = "beat-journal-attempt-v1"sv;
-constexpr auto settingsHeader = "beat-journal-settings-v2"sv;
-constexpr auto previousSettingsHeader = "beat-journal-settings-v1"sv;
+constexpr auto settingsHeader = "beat-journal-settings-v3"sv;
+constexpr auto previousSettingsHeader = "beat-journal-settings-v2"sv;
+constexpr auto legacySettingsHeader = "beat-journal-settings-v1"sv;
 constexpr auto attemptFields = "id\tlevel_id\tmap_version\tcharacteristic\tdifficulty\tsong_name\t"
     "ended_at_ms\toutcome\tpractice\tstandard\tscore\traw_score\tmax_score\tmax_combo\t"
     "misses\tbad_cuts\tcut_notes\ttotal_notes\tduration_ms\trank\tfull_combo\tleft_accuracy\t"
     "right_accuracy\tprogress\tmodifiers"sv;
 constexpr auto settingsFields = "sort\tsort_column\tcomparison_metric\tgraph_metric\trange\t"
     "graph_enabled\tshow_personal_best\tshow_best_accuracy\tshow_best_clear_rate\tshow_total_attempts\t"
-    "show_failed\tshow_abandoned\tshow_practice\tenhanced_results\tcolumns"sv;
+    "show_failed\tshow_abandoned\tshow_practice\tenhanced_results\tcolumns\tseparate_no_fail"sv;
+constexpr auto previousSettingsFields = settingsFields.substr(0, settingsFields.rfind('\t'));
 constexpr std::size_t maxFileBytes = 65536;
 constexpr std::size_t maxStringBytes = 2048;
 constexpr std::size_t maxIdBytes = 96;
@@ -276,7 +278,7 @@ std::optional<std::string_view> recordLine(std::string_view text, std::string_vi
     }
     if (lines[1] != fields)
         return std::nullopt;
-    if (lines[0] == previousHeader && lines.size() == 4)
+    if (!previousHeader.empty() && lines[0] == previousHeader && lines.size() == 4)
         return lines[2];
     if (lines[0] != header || lines.size() != 5 || lines[3] != fingerprint(lines[2]))
         return std::nullopt;
@@ -338,16 +340,19 @@ std::string settingsText(const Settings& settings) {
         output << separator << enumName(column, columnNames);
         separator = ",";
     }
+    output << '\t' << settings.separateNoFail;
     return record(settingsHeader, settingsFields, std::move(output).str());
 }
 
 Settings parseSettings(std::string_view text) {
-    const auto line = recordLine(text, settingsHeader, previousSettingsHeader, settingsFields);
+    const bool latest = text.starts_with(settingsHeader);
+    const auto line = latest ? recordLine(text, settingsHeader, {}, settingsFields)
+        : recordLine(text, previousSettingsHeader, legacySettingsHeader, previousSettingsFields);
     if (!line)
         return {};
     const auto fields = split(*line, '\t');
     Settings settings;
-    if (fields.size() != 15
+    if (fields.size() != (latest ? 16u : 15u)
         || !parseEnum(fields[0], settings.sort, sortNames)
         || !parseEnum(fields[1], settings.sortColumn, columnNames)
         || !parseEnum(fields[2], settings.comparisonMetric, metricNames)
@@ -361,7 +366,8 @@ Settings parseSettings(std::string_view text) {
         || !parseValue(fields[10], settings.showFailed)
         || !parseValue(fields[11], settings.showAbandoned)
         || !parseValue(fields[12], settings.showPractice)
-        || !parseValue(fields[13], settings.enhancedResults))
+        || !parseValue(fields[13], settings.enhancedResults)
+        || (latest && !parseValue(fields[15], settings.separateNoFail)))
         return {};
 
     settings.columns.clear();
@@ -491,10 +497,6 @@ std::optional<double> count(const std::optional<T>& value) {
     return value && *value >= 0 ? std::optional<double>{static_cast<double>(*value)} : std::nullopt;
 }
 
-bool comparable(const Attempt& attempt) {
-    return attempt.standard && !attempt.practice && attempt.outcome == Outcome::Cleared;
-}
-
 bool visible(const Attempt& attempt, const Settings& settings) {
     return (settings.showFailed || attempt.outcome != Outcome::Failed)
         && (settings.showAbandoned || attempt.outcome != Outcome::Abandoned)
@@ -593,6 +595,28 @@ std::optional<double> metricValue(const Attempt& attempt, Metric metric) {
     return std::nullopt;
 }
 
+std::optional<ComparisonGroup> comparisonGroup(const Attempt& attempt) {
+    if (attempt.practice || attempt.outcome != Outcome::Cleared)
+        return std::nullopt;
+    if (attempt.standard)
+        return ComparisonGroup::Standard;
+    if (attempt.modifiers == "No Fail")
+        return ComparisonGroup::NoFail;
+    return std::nullopt;
+}
+
+ComparisonGroup latestComparisonGroup(std::span<const Attempt> attempts) {
+    const Attempt* latest = nullptr;
+    auto group = ComparisonGroup::Standard;
+    for (const auto& attempt : attempts) {
+        if (const auto candidate = comparisonGroup(attempt); candidate && (!latest || earlier(*latest, attempt))) {
+            latest = &attempt;
+            group = *candidate;
+        }
+    }
+    return group;
+}
+
 std::vector<Attempt> query(std::span<const Attempt> attempts, const MapKey& map,
                            const Settings& settings) {
     std::vector<Attempt> result;
@@ -619,17 +643,20 @@ std::vector<Attempt> query(std::span<const Attempt> attempts, const MapKey& map,
     return result;
 }
 
-ComparisonResult compare(std::span<const Attempt> attempts, const Attempt& current, Metric metric) {
+ComparisonResult compare(std::span<const Attempt> attempts, const Attempt& current, Metric metric,
+                         bool separateNoFail) {
     ComparisonResult result;
-    if (!comparable(current) || !metricValue(current, metric))
+    const auto group = comparisonGroup(current);
+    if (!group || !metricValue(current, metric))
         return result;
 
     const Attempt* previous = nullptr;
     const Attempt* personalBest = nullptr;
     std::optional<double> bestValue;
     for (const auto& candidate : attempts) {
-        if (candidate.id == current.id || candidate.map != current.map
-            || !earlier(candidate, current) || !comparable(candidate))
+        const auto candidateGroup = comparisonGroup(candidate);
+        if (candidate.id == current.id || candidate.map != current.map || !earlier(candidate, current)
+            || !candidateGroup || (separateNoFail && candidateGroup != group))
             continue;
         const auto value = metricValue(candidate, metric);
         if (!value)
@@ -649,7 +676,7 @@ ComparisonResult compare(std::span<const Attempt> attempts, const Attempt& curre
     return result;
 }
 
-std::vector<ComparisonValues> compareEach(std::span<const Attempt> attempts, Metric metric) {
+std::vector<ComparisonValues> compareEach(std::span<const Attempt> attempts, Metric metric, bool separateNoFail) {
     std::vector<std::size_t> chronological(attempts.size());
     std::iota(chronological.begin(), chronological.end(), std::size_t{0});
     std::ranges::sort(chronological, [&](std::size_t first, std::size_t second) {
@@ -660,18 +687,20 @@ std::vector<ComparisonValues> compareEach(std::span<const Attempt> attempts, Met
 
     std::vector<ComparisonValues> result(attempts.size());
     const MapKey* map = nullptr;
-    ComparisonValues baseline;
+    std::array<ComparisonValues, 2> baselines{};
     for (const auto index : chronological) {
         const auto& attempt = attempts[index];
         if (!map || *map != attempt.map) {
             map = &attempt.map;
-            baseline = {};
+            baselines = {};
         }
-        if (!comparable(attempt))
+        const auto group = comparisonGroup(attempt);
+        if (!group)
             continue;
         const auto value = metricValue(attempt, metric);
         if (!value)
             continue;
+        auto& baseline = baselines[separateNoFail ? static_cast<std::size_t>(*group) : 0];
         result[index] = baseline;
         baseline.previous = value;
         if (!baseline.personalBest || better(*value, *baseline.personalBest, metric))
@@ -680,7 +709,7 @@ std::vector<ComparisonValues> compareEach(std::span<const Attempt> attempts, Met
     return result;
 }
 
-Summary summarize(std::span<const Attempt> attempts) {
+Summary summarize(std::span<const Attempt> attempts, std::optional<ComparisonGroup> group) {
     Summary result;
     result.total = attempts.size();
     std::size_t accuracyCount = 0;
@@ -695,7 +724,8 @@ Summary summarize(std::span<const Attempt> attempts) {
         }
         if (attempt.practice)
             ++result.practice;
-        if (!comparable(attempt))
+        const auto attemptGroup = comparisonGroup(attempt);
+        if (!attemptGroup || (group && attemptGroup != group))
             continue;
 
         if (const auto accuracy = metricValue(attempt, Metric::Accuracy)) {
@@ -718,12 +748,16 @@ Summary summarize(std::span<const Attempt> attempts) {
     return result;
 }
 
-GraphData graph(std::span<const Attempt> attempts, const Settings& settings) {
+GraphData graph(std::span<const Attempt> attempts, const Settings& settings,
+                std::optional<ComparisonGroup> group) {
     GraphData result;
     if (!settings.graphEnabled)
         return result;
+    if (!group && settings.separateNoFail)
+        group = latestComparisonGroup(attempts);
     for (const auto& attempt : attempts) {
-        if (!comparable(attempt))
+        const auto attemptGroup = comparisonGroup(attempt);
+        if (!attemptGroup || (group && attemptGroup != group))
             continue;
         const auto value = metricValue(attempt, settings.graphMetric);
         if (!value)
