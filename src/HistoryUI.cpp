@@ -878,7 +878,6 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     auto* parent = controller->get_rectTransform().ptr();
     auto view = parent->get_rect();
     const float width = view.width > 2 ? std::min(75.0f, view.width - 2) : 75.0f;
-    const float lowerEdge = view.get_yMin() + 1.2f;
     auto bottom = [parent](RectTransform* rect) {
         auto bounds = rect->get_rect();
         return parent->InverseTransformPoint(rect->TransformPoint(0, bounds.get_yMin(), 0)).y;
@@ -889,20 +888,20 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
         return control ? control->template GetComponent<RectTransform*>() : nullptr;
     };
     const std::array buttons{buttonBounds(controller->_restartButton), buttonBounds(controller->_continueButton)};
-    float buttonBottom = view.get_yMax();
+    float buttonBottom = view.get_yMin();
+    bool measuredButton = false;
     for (auto* buttonRect : buttons) {
-        if (buttonRect) buttonBottom = std::min(buttonBottom, bottom(buttonRect));
+        if (!buttonRect) continue;
+        const float edge = bottom(buttonRect);
+        buttonBottom = measuredButton ? std::min(buttonBottom, edge) : edge;
+        measuredButton = true;
     }
-    constexpr float gap = 1.0f;
-    const float fittedHeight = std::min(buttonBottom - lowerEdge - gap, height);
-    if (fittedHeight <= 0) {
-        removeResultsCard(controller);
-        return nullptr;
-    }
-    const float scale = fittedHeight / height;
-    const float center = lowerEdge + fittedHeight / 2 - view.get_center().y;
+    constexpr float gap = 2.0f;
+    const float center = buttonBottom - gap - height / 2 - view.get_center().y;
     auto* root = makeRect(parent, "BeatJournalResults", {0, center}, {width, height});
-    root->set_localScale({1, scale, 1});
+    // Keep the original UI scale and place the card outside the results view's clipping bounds.
+    if (auto screen = parent->get_parent())
+        root->SetParent(screen.ptr(), true);
     resultCards[controller].root = root;
     block(root, backdrop, {0, 0}, {width, height});
     return root;
