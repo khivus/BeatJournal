@@ -36,11 +36,13 @@
 #include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rect.hpp"
 #include "UnityEngine/RectTransform.hpp"
+#include "UnityEngine/RenderMode.hpp"
 #include "UnityEngine/Sprite.hpp"
 #include "UnityEngine/Texture2D.hpp"
 #include "UnityEngine/UI/ContentSizeFitter.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
+#include "bsml/shared/BSML/FloatingScreen/FloatingScreen.hpp"
 #include "beatsaber-hook/shared/hooking.hpp"
 #include "custom-types/shared/macros.hpp"
 #include "paper2_scotland2/shared/logger.hpp"
@@ -795,11 +797,7 @@ namespace beat_journal {
 namespace {
 
 std::unordered_map<PlatformLeaderboardViewController*, std::unique_ptr<JournalPanel>> panels;
-struct ResultsCard {
-    UnityW<RectTransform> root;
-
-};
-std::unordered_map<ResultsViewController*, ResultsCard> resultCards;
+std::unordered_map<ResultsViewController*, UnityW<RectTransform>> resultCards;
 UnityW<SoloFreePlayFlowCoordinator> activeSolo = nullptr;
 
 void syncSelection(SoloFreePlayFlowCoordinator* solo, BeatmapKey key) {
@@ -866,7 +864,7 @@ Delta relativeDelta(const Attempt& attempt, const std::optional<Attempt>& other,
 void removeResultsCard(ResultsViewController* controller) {
     const auto entry = resultCards.find(controller);
     if (entry == resultCards.end()) return;
-    if (auto root = entry->second.root) {
+    if (auto root = entry->second) {
         root->get_gameObject()->SetActive(false);
         Object::Destroy(root->get_gameObject());
     }
@@ -897,18 +895,22 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
         measuredButton = true;
     }
     constexpr float gap = 3.0f;
-    const float center = buttonBottom - gap - height / 2 - view.get_center().y;
-    auto* root = makeRect(parent, "BeatJournalResults", {0, center}, {width, height});
-    // Keep the original UI scale and place the card outside the results view's clipping bounds.
-    if (auto screen = parent->get_parent())
-        root->SetParent(screen.ptr(), true);
-    resultCards[controller].root = root;
+    const auto position = parent->TransformPoint(view.get_center().x, buttonBottom - gap - height / 2, 0);
+    // A sibling under the stock screen would still inherit its clipping mask.
+    auto* screen = BSML::FloatingScreen::CreateFloatingScreen(
+        {width, height}, false, position, parent->get_rotation());
+    auto* root = screen->get_rectTransform();
+    root->set_localScale(parent->get_lossyScale());
+    auto object = root->get_gameObject();
+    object->set_name("BeatJournalResults");
+    object->GetComponent<Canvas*>()->set_renderMode(RenderMode::WorldSpace);
+    resultCards[controller] = root;
     block(root, backdrop, {0, 0}, {width, height});
     return root;
 }
 
 void renderResults(ResultsViewController* controller) {
-    std::erase_if(resultCards, [](const auto& card) { return !card.second.root; });
+    std::erase_if(resultCards, [](const auto& card) { return !card.second; });
     removeResultsCard(controller);
 
     const auto settings = journal->loadSettings();
