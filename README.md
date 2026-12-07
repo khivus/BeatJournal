@@ -8,7 +8,7 @@ Beat Journal keeps your Beat Saber play history on your Quest. Select a song in 
 
 1. Use a Scotland2-patched copy of Beat Saber **1.45.3_30054** on standalone Meta Quest.
 2. Install the matching core mods and BSML 0.6.5 for that Beat Saber build.
-3. Import `BeatJournal-0.1.1.qmod` in Quest Patcher and start Beat Saber.
+3. Import `BeatJournal-0.1.2.qmod` in Quest Patcher and start Beat Saber.
 
 ## Using the journal
 

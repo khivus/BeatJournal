@@ -6,7 +6,7 @@
   "info": {
     "name": "Beat Journal",
     "id": "BeatJournal",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "url": "https://github.com/khivus/BeatJournal",
     "additionalData": { "overrideSoName": "libbeatjournal.so", "cmake": true }
   },
