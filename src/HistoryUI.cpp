@@ -31,6 +31,7 @@
 #include "TMPro/TextWrappingModes.hpp"
 #include "UnityEngine/CanvasGroup.hpp"
 #include "UnityEngine/Canvas.hpp"
+#include "UnityEngine/AdditionalCanvasShaderChannels.hpp"
 #include "UnityEngine/Events/UnityAction.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Quaternion.hpp"
@@ -39,10 +40,12 @@
 #include "UnityEngine/RenderMode.hpp"
 #include "UnityEngine/Sprite.hpp"
 #include "UnityEngine/Texture2D.hpp"
+#include "UnityEngine/UI/CanvasScaler.hpp"
 #include "UnityEngine/UI/ContentSizeFitter.hpp"
+#include "UnityEngine/UI/Image.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
-#include "bsml/shared/BSML/FloatingScreen/FloatingScreen.hpp"
+#include "bsml/shared/Helpers/getters.hpp"
 #include "beatsaber-hook/shared/hooking.hpp"
 #include "custom-types/shared/macros.hpp"
 #include "paper2_scotland2/shared/logger.hpp"
@@ -199,11 +202,6 @@ Delta deltaText(std::optional<double> current, std::optional<double> baseline, M
     bool improved = metric == Metric::Misses ? rounded < 0 : rounded > 0;
     return {fixed(rounded, percent ? 2 : 0, true) + (percent ? " pp" : ""),
             improved ? green : red, improved};
-}
-
-std::string coloredDelta(const Delta& delta) {
-    const auto color = delta.improved ? "#73EB99" : delta.color.r == red.r ? "#FF748A" : "#B1BED3";
-    return std::string("<color=") + color + ">" + delta.label + "</color>";
 }
 
 RectTransform* makeRect(Transform* parent, StringW name, Vector2 pos, Vector2 size) {
@@ -875,7 +873,7 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     Canvas::ForceUpdateCanvases();
     auto* parent = controller->get_rectTransform().ptr();
     auto view = parent->get_rect();
-    const float width = view.width > 2 ? std::min(84.0f, view.width - 2) : 84.0f;
+    constexpr float width = 84.0f;
     auto bottom = [parent](RectTransform* rect) {
         auto bounds = rect->get_rect();
         return parent->InverseTransformPoint(rect->TransformPoint(0, bounds.get_yMin(), 0)).y;
@@ -896,17 +894,51 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     }
     constexpr float gap = 3.0f;
     const auto position = parent->TransformPoint(view.get_center().x, buttonBottom - gap - height / 2, 0);
-    // A sibling under the stock screen would still inherit its clipping mask.
-    auto* screen = BSML::FloatingScreen::CreateFloatingScreen(
-        {width, height}, false, position, parent->get_rotation());
-    auto* root = screen->get_rectTransform();
+    // Keep result graphics outside both the stock screen and BSML's masked floating screens.
+    auto* object = GameObject::New_ctor("BeatJournalResults",
+        ArrayW<System::Type*>({i2c::cs_type_of<RectTransform*>(), i2c::cs_type_of<Canvas*>()}));
+    object->set_layer(parent->get_gameObject()->get_layer());
+    auto* canvas = object->GetComponent<Canvas*>();
+    canvas->set_renderMode(RenderMode::WorldSpace);
+    canvas->set_additionalShaderChannels(AdditionalCanvasShaderChannels::TexCoord1);
+    auto* root = object->GetComponent<RectTransform*>();
+    root->set_pivot({0.5f, 0.5f});
+    root->set_sizeDelta({width, height});
+    root->set_position(position);
+    root->set_rotation(parent->get_rotation());
     root->set_localScale(parent->get_lossyScale());
-    auto object = root->get_gameObject();
-    object->set_name("BeatJournalResults");
-    object->GetComponent<Canvas*>()->set_renderMode(RenderMode::WorldSpace);
+
+    auto* scaler = object->AddComponent<UI::CanvasScaler*>();
+    scaler->set_dynamicPixelsPerUnit(3.44f);
+    scaler->set_referencePixelsPerUnit(10.0f);
     resultCards[controller] = root;
-    block(root, backdrop, {0, 0}, {width, height});
+
+    auto backgroundObject = makeRect(root, "Background", {}, {width, height})->get_gameObject();
+    backgroundObject->set_layer(object->get_layer());
+    auto* background = backgroundObject->AddComponent<UI::Image*>();
+    background->set_color(backdrop);
+    background->set_maskable(false);
+    background->set_raycastTarget(false);
     return root;
+}
+
+void resultLabel(RectTransform* parent, StringW value, float size, Vector2 position, Vector2 bounds, Color color,
+                 bool bold = false) {
+    auto* rect = makeRect(parent, "ResultText", position, bounds);
+    auto object = rect->get_gameObject();
+    object->set_layer(parent->get_gameObject()->get_layer());
+    auto* text = object->AddComponent<TMPro::TextMeshProUGUI*>();
+    text->set_font(BSML::Helpers::GetMainTextFont());
+    text->set_fontStyle(bold ? TMPro::FontStyles::Bold : TMPro::FontStyles::Normal);
+    text->set_fontSize(size);
+    text->set_alignment(Align::Center);
+    text->set_color(color);
+    text->set_overflowMode(TMPro::TextOverflowModes::Overflow);
+    text->set_textWrappingMode(TMPro::TextWrappingModes::NoWrap);
+    text->set_richText(false);
+    text->set_maskable(false);
+    text->set_raycastTarget(false);
+    text->set_text(value);
 }
 
 void renderResults(ResultsViewController* controller) {
@@ -920,7 +952,8 @@ void renderResults(ResultsViewController* controller) {
 
     const auto& comparisons = latestComparison();
     const bool showComparison = comparisons.previous.has_value();
-    auto* root = addResultsCard(controller, showComparison ? 32.0f : 20.0f);
+    const float height = showComparison ? 40.0f : 21.0f;
+    auto* root = addResultsCard(controller, height);
     const float width = root->get_rect().width;
     const auto metric = settings.comparisonMetric;
     const auto previous = relativeDelta(*attempt, comparisons.previous, metric);
@@ -930,7 +963,7 @@ void renderResults(ResultsViewController* controller) {
     const auto best = comparisons.personalBest ? metricValue(*comparisons.personalBest, metric) : std::nullopt;
     const bool newBest = group && value && (!best || (metric == Metric::Misses ? *value < *best : *value > *best));
 
-    const float top = showComparison ? 16.0f : 10.0f;
+    const float top = height / 2;
     const float columnWidth = (width - 4.0f) / 3.0f;
     const auto metricNames = std::to_array<std::string_view>({"Accuracy", "Clear Rate", "Misses"});
     const std::array values{
@@ -940,31 +973,37 @@ void renderResults(ResultsViewController* controller) {
     };
     for (std::size_t i = 0; i < values.size(); ++i) {
         const float x = (static_cast<float>(i) - 1.0f) * columnWidth;
-        label(root, metricNames[i], 3.0f, {x, top - 3.5f}, {columnWidth - 1, 5}, muted);
-        label(root, values[i], 5.0f, {x, top - 9.0f}, {columnWidth - 1, 8}, neutral, Align::Center, true);
+        resultLabel(root, metricNames[i], 3.15f, {x, top - 4.0f}, {columnWidth - 1, 5}, muted);
+        resultLabel(root, values[i], 5.0f, {x, top - 10.0f}, {columnWidth - 1, 8}, neutral, true);
     }
     if (newBest && !showComparison)
-        label(root, "New Personal Best", 3.25f, {0, -6.2f}, {width - 4, 5}, amber);
-    if (!showComparison) return;
+        resultLabel(root, "New Personal Best", 3.2f, {0, -6.0f}, {width - 4, 5}, amber);
+    if (showComparison) {
+        std::string context = std::string(enumLabel(metric, metrics));
+        if (settings.separateNoFail && group == ComparisonGroup::NoFail)
+            context += " · No Fail";
+        resultLabel(root, context, 3.0f, {-width / 4, 3.0f}, {width / 2 - 4, 5}, muted);
+        if (newBest)
+            resultLabel(root, "New Personal Best", 3.0f, {width / 4, 3.0f}, {width / 2 - 4, 5}, amber);
+        resultLabel(root, "Prev " + previous.label, 3.65f, {-width / 4, -3.0f}, {width / 2 - 4, 6}, previous.color);
+        resultLabel(root, "PB " + personalBest.label, 3.65f, {width / 4, -3.0f}, {width / 2 - 4, 6}, personalBest.color);
 
-    auto baseline = "Prev " + coloredDelta(previous) + "   PB " + coloredDelta(personalBest);
-    if (newBest) baseline += "   <color=#FFD657>New PB</color>";
-    const auto prefix = settings.separateNoFail && group == ComparisonGroup::NoFail ? "No Fail  /  " : "";
-    auto compareText = label(root, prefix + std::string(enumLabel(metric, metrics)) + "   " + baseline,
-                             3.5f, {0, -4.0f}, {width - 4, 6.4f}, neutral);
-    compareText->set_richText(true);
+        const auto& last = *comparisons.previous;
+        const auto number = [](std::optional<int> value) -> std::optional<double> {
+            return value ? std::optional<double>(*value) : std::nullopt;
+        };
+        const auto cuts = deltaText(number(attempt->cutNotes), number(last.cutNotes), Metric::Score);
+        const auto misses = relativeDelta(*attempt, comparisons.previous, Metric::Misses);
+        const auto combo = deltaText(number(attempt->maxCombo), number(last.maxCombo), Metric::Score);
+        resultLabel(root, "Since previous run", 2.8f, {0, -9.0f}, {width - 4, 4.5f}, muted);
+        resultLabel(root, "Cuts " + cuts.label, 3.4f, {-columnWidth, -15.0f}, {columnWidth - 1, 5}, cuts.color);
+        resultLabel(root, "Misses " + misses.label, 3.4f, {0, -15.0f}, {columnWidth - 1, 5}, misses.color);
+        resultLabel(root, "Combo " + combo.label, 3.4f, {columnWidth, -15.0f}, {columnWidth - 1, 5}, combo.color);
+    }
 
-    const auto& last = comparisons.previous;
-    auto number = [](std::optional<int> value) -> std::optional<double> {
-        return value ? std::optional<double>(*value) : std::nullopt;
-    };
-    auto cuts = deltaText(number(attempt->cutNotes), last ? number(last->cutNotes) : std::nullopt, Metric::Score);
-    auto misses = relativeDelta(*attempt, last, Metric::Misses);
-    auto combo = deltaText(number(attempt->maxCombo), last ? number(last->maxCombo) : std::nullopt, Metric::Score);
-    auto changes = label(root,
-        "Since prev   Cuts " + coloredDelta(cuts) + "   Misses " + coloredDelta(misses) + "   Combo " + coloredDelta(combo),
-        3.5f, {0, -11.5f}, {width - 4, 6.4f}, neutral);
-    changes->set_richText(true);
+    auto bounds = root->get_rect();
+    logger.info("Rendered results on an unmasked canvas (outcome {}, comparison {}, PB {}, size {} x {})",
+                static_cast<int>(attempt->outcome), showComparison, newBest, bounds.width, bounds.height);
 }
 
 MAKE_HOOK_MATCH(BJ_ResultsActivated, &ResultsViewController::DidActivate, void, ResultsViewController* self,
