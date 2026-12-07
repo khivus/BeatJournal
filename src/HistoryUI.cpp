@@ -869,8 +869,10 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     auto* parent = controller->get_rectTransform().ptr();
     auto view = parent->get_rect();
     constexpr float width = 80.0f;
-    constexpr float gap = 10.0f;
-    const auto position = parent->TransformPoint(view.get_xMax() + gap + width / 2, view.get_center().y, 0);
+    constexpr float sideOffset = 18.0f;
+    constexpr float forwardOffset = 20.0f;
+    constexpr float inwardYaw = 38.0f;
+    const auto position = parent->TransformPoint(view.get_xMax() + sideOffset, view.get_center().y, -forwardOffset);
     // Keep result graphics outside both the stock screen and BSML's masked floating screens.
     auto* object = GameObject::New_ctor("BeatJournalResults",
         ArrayW<System::Type*>({i2c::cs_type_of<RectTransform*>(), i2c::cs_type_of<Canvas*>()}));
@@ -882,7 +884,7 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     root->set_pivot({0.5f, 0.5f});
     root->set_sizeDelta({width, height});
     root->set_position(position);
-    root->set_rotation(Quaternion::op_Multiply(parent->get_rotation(), Quaternion::Euler(0, 15, 0)));
+    root->set_rotation(Quaternion::op_Multiply(parent->get_rotation(), Quaternion::Euler(0, inwardYaw, 0)));
     root->set_localScale(parent->get_lossyScale());
 
     auto* scaler = object->AddComponent<UI::CanvasScaler*>();
