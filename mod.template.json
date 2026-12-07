@@ -3,7 +3,7 @@
   "name": "Beat Journal",
   "id": "BeatJournal",
   "author": "khivus",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Offline play history, personal bests, and progression for each beatmap.",
   "packageId": "com.beatgames.beatsaber",
   "packageVersion": "1.45.3_30054",
