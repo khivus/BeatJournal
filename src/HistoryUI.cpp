@@ -329,12 +329,12 @@ private:
     void toggle(bool show);
     void hideLeaderboard(bool hide);
     void render();
-    void renderSummary();
-    void renderAttempts();
-    void renderGraph();
-    void renderDetail();
+    void renderSummary(RectTransform* parent);
+    void renderAttempts(RectTransform* parent);
+    void renderGraph(RectTransform* parent);
+    void renderDetail(RectTransform* parent);
     void selectAttempt(std::string id);
-    void renderPager(std::size_t current, std::size_t count,
+    void renderPager(RectTransform* parent, std::size_t current, std::size_t count,
                      float y, const std::function<void(int)>& change);
     void updateEntries();
     std::optional<ComparisonGroup> displayedGroup() const;
@@ -343,7 +343,6 @@ private:
     UnityW<Button> entry_;
     UnityW<RectTransform> overlay_;
     UnityW<RectTransform> content_;
-    UnityW<RectTransform> body_;
     std::vector<UnityW<CanvasGroup>> leaderboardMasks_;
     std::optional<MapKey> map_;
     std::string songName_;
@@ -465,12 +464,13 @@ void JournalPanel::toggle(bool show) {
 }
 
 void JournalPanel::render() {
-    if (body_) {
-        body_->get_gameObject()->SetActive(false);
-        Object::Destroy(body_->get_gameObject());
+    if (auto previous = content_->Find("BeatJournalPage")) {
+        auto* object = previous->get_gameObject().ptr();
+        object->SetActive(false);
+        previous->SetParent(nullptr, false);
+        Object::Destroy(object);
     }
-    body_ = makeRect(content_.ptr(), "BeatJournalPage", {0, 0}, {panelWidth, panelHeight});
-    auto parent = body_.ptr();
+    auto* parent = makeRect(content_.ptr(), "BeatJournalPage", {0, 0}, {panelWidth, panelHeight});
     block(parent, card, {0, 26.2f}, {panelWidth - 1.0f, 8.2f});
     label(parent, "Beat Journal", 4.6f, {-12, 26.4f}, {41, 6}, neutral, Align::Left, true);
     button(parent, "Leaderboard", {23, 26.3f}, {21, 5.6f}, [this] { toggle(false); });
@@ -507,10 +507,10 @@ void JournalPanel::render() {
         }
     }
     if (view_ == View::Detail) {
-        renderDetail();
+        renderDetail(parent);
         return;
     }
-    renderSummary();
+    renderSummary(parent);
     if (settings_.graphEnabled) {
         auto attempts = button(parent, "Attempts", {-23, 7.2f}, {20, 5.2f}, [this] {
             view_ = View::Attempts;
@@ -524,13 +524,12 @@ void JournalPanel::render() {
         graphButton->set_interactable(view_ != View::Graph);
     }
     if (view_ == View::Graph && settings_.graphEnabled)
-        renderGraph();
+        renderGraph(parent);
     else
-        renderAttempts();
+        renderAttempts(parent);
 }
 
-void JournalPanel::renderSummary() {
-    auto parent = body_.ptr();
+void JournalPanel::renderSummary(RectTransform* parent) {
     auto summary = summarize(visible_, displayedGroup());
     std::vector<std::pair<std::string_view, std::string>> cards;
     if (settings_.showBestAccuracy)
@@ -550,11 +549,10 @@ void JournalPanel::renderSummary() {
     }
 }
 
-void JournalPanel::renderPager(std::size_t current, std::size_t count, float y,
+void JournalPanel::renderPager(RectTransform* parent, std::size_t current, std::size_t count, float y,
                                const std::function<void(int)>& change) {
     if (count <= 1)
         return;
-    auto parent = body_.ptr();
     auto previous = button(parent, "‹", {-15, y}, {8.5f, 4.8f}, [change] { change(-1); });
     auto next = button(parent, "›", {15, y}, {8.5f, 4.8f}, [change] { change(1); });
     previous->set_interactable(current > 0);
@@ -562,8 +560,7 @@ void JournalPanel::renderPager(std::size_t current, std::size_t count, float y,
     label(parent, std::to_string(current + 1) + " / " + std::to_string(count), 2.7f, {0, y}, {20, 5}, muted);
 }
 
-void JournalPanel::renderAttempts() {
-    auto parent = body_.ptr();
+void JournalPanel::renderAttempts(RectTransform* parent) {
     std::string sort = std::string(enumLabel(settings_.sort, sorts));
     if (settings_.sort == Sort::BestMetric)
         sort = "Best " + std::string(enumLabel(settings_.sortColumn, columnHeaders));
@@ -624,7 +621,7 @@ void JournalPanel::renderAttempts() {
                   2.8f, {0, y}, {62, 4});
     }
 
-    renderPager(page_, rowPages, -28.1f, [this](int delta) {
+    renderPager(parent, page_, rowPages, -28.1f, [this](int delta) {
         page_ = static_cast<std::size_t>(static_cast<int>(page_) + delta);
         render();
     });
@@ -633,8 +630,7 @@ void JournalPanel::renderAttempts() {
                {24, -28.1f}, {18, 4.8f}, [this, colPages] { columnPage_ = (columnPage_ + 1) % colPages; render(); });
 }
 
-void JournalPanel::renderGraph() {
-    auto parent = body_.ptr();
+void JournalPanel::renderGraph(RectTransform* parent) {
     auto selectedMetric = settings_.graphMetric;
     button(parent, enumLabel(selectedMetric, metrics), {17.7f, 7.2f}, {17.4f, 5.2f}, [this] {
         settings_.graphMetric = static_cast<Metric>((static_cast<int>(settings_.graphMetric) + 1) % metrics.size());
@@ -655,7 +651,7 @@ void JournalPanel::renderGraph() {
     if (points.empty() || std::none_of(points.begin(), points.end(), [](const GraphPoint& point) { return point.value.has_value(); })) {
         label(parent, "No comparable clears for " + std::string(enumLabel(selectedMetric, metrics)), 3.2f,
               {0, -10}, {66, 9}, muted);
-        renderPager(count - graphPage_ - 1, count, -28.1f, [this](int delta) {
+        renderPager(parent, count - graphPage_ - 1, count, -28.1f, [this](int delta) {
             graphPage_ = static_cast<std::size_t>(static_cast<int>(graphPage_) - delta);
             render();
         });
@@ -720,7 +716,7 @@ void JournalPanel::renderGraph() {
     }
     label(parent, timeText(points.front().endedAtMs, "%b %d"), 2.25f, {left + 5, -23.7f}, {10, 3.8f}, muted, Align::Left);
     label(parent, timeText(points.back().endedAtMs, "%b %d"), 2.25f, {right - 5, -23.7f}, {10, 3.8f}, muted, Align::Right);
-    renderPager(count - graphPage_ - 1, count, -28.1f, [this](int delta) {
+    renderPager(parent, count - graphPage_ - 1, count, -28.1f, [this](int delta) {
         graphPage_ = static_cast<std::size_t>(static_cast<int>(graphPage_) - delta);
         render();
     });
@@ -733,8 +729,7 @@ void JournalPanel::selectAttempt(std::string id) {
     render();
 }
 
-void JournalPanel::renderDetail() {
-    auto parent = body_.ptr();
+void JournalPanel::renderDetail(RectTransform* parent) {
     button(parent, detailOrigin_ == View::Attempts ? "‹ Attempts" : "‹ Progress", {-23.2f, 15}, {19.5f, 5.3f}, [this] {
         view_ = detailOrigin_;
         render();
@@ -840,7 +835,7 @@ MAKE_HOOK_MATCH(BJ_SoloActivated, &SoloFreePlayFlowCoordinator::SinglePlayerLeve
 
 MAKE_HOOK_MATCH(BJ_SoloDeactivated, &SoloFreePlayFlowCoordinator::SinglePlayerLevelSelectionFlowCoordinatorDidDeactivate,
                 void, SoloFreePlayFlowCoordinator* self, bool removedFromHierarchy) {
-    if (activeSolo.ptr() == self) {
+    if (activeSolo && activeSolo.ptr() == self) {
         if (const auto panel = panels.find(self->_platformLeaderboardViewController.ptr()); panel != panels.end())
             panel->second->select(std::nullopt, {});
         activeSolo = nullptr;
@@ -873,27 +868,9 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     Canvas::ForceUpdateCanvases();
     auto* parent = controller->get_rectTransform().ptr();
     auto view = parent->get_rect();
-    constexpr float width = 84.0f;
-    auto bottom = [parent](RectTransform* rect) {
-        auto bounds = rect->get_rect();
-        return parent->InverseTransformPoint(rect->TransformPoint(0, bounds.get_yMin(), 0)).y;
-    };
-
-    // The game can reveal the buttons after the results view activates.
-    auto buttonBounds = [](auto control) -> RectTransform* {
-        return control ? control->template GetComponent<RectTransform*>() : nullptr;
-    };
-    const std::array buttons{buttonBounds(controller->_restartButton), buttonBounds(controller->_continueButton)};
-    float buttonBottom = view.get_yMin();
-    bool measuredButton = false;
-    for (auto* buttonRect : buttons) {
-        if (!buttonRect) continue;
-        const float edge = bottom(buttonRect);
-        buttonBottom = measuredButton ? std::min(buttonBottom, edge) : edge;
-        measuredButton = true;
-    }
-    constexpr float gap = 3.0f;
-    const auto position = parent->TransformPoint(view.get_center().x, buttonBottom - gap - height / 2, 0);
+    constexpr float width = 80.0f;
+    constexpr float gap = 10.0f;
+    const auto position = parent->TransformPoint(view.get_xMax() + gap + width / 2, view.get_center().y, 0);
     // Keep result graphics outside both the stock screen and BSML's masked floating screens.
     auto* object = GameObject::New_ctor("BeatJournalResults",
         ArrayW<System::Type*>({i2c::cs_type_of<RectTransform*>(), i2c::cs_type_of<Canvas*>()}));
@@ -905,7 +882,7 @@ RectTransform* addResultsCard(ResultsViewController* controller, float height) {
     root->set_pivot({0.5f, 0.5f});
     root->set_sizeDelta({width, height});
     root->set_position(position);
-    root->set_rotation(parent->get_rotation());
+    root->set_rotation(Quaternion::op_Multiply(parent->get_rotation(), Quaternion::Euler(0, 15, 0)));
     root->set_localScale(parent->get_lossyScale());
 
     auto* scaler = object->AddComponent<UI::CanvasScaler*>();
@@ -952,7 +929,7 @@ void renderResults(ResultsViewController* controller) {
 
     const auto& comparisons = latestComparison();
     const bool showComparison = comparisons.previous.has_value();
-    const float height = showComparison ? 40.0f : 21.0f;
+    const float height = showComparison ? 81.0f : 54.0f;
     auto* root = addResultsCard(controller, height);
     const float width = root->get_rect().width;
     const auto metric = settings.comparisonMetric;
@@ -964,29 +941,39 @@ void renderResults(ResultsViewController* controller) {
     const bool newBest = group && value && (!best || (metric == Metric::Misses ? *value < *best : *value > *best));
 
     const float top = height / 2;
-    const float columnWidth = (width - 4.0f) / 3.0f;
-    const auto metricNames = std::to_array<std::string_view>({"Accuracy", "Clear Rate", "Misses"});
-    const std::array values{
-        formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2),
-        formatValue(metricValue(*attempt, Metric::ClearRate), Metric::ClearRate, 2),
-        integerValue(attempt->misses)
+    const float columnWidth = (width - 6.0f) / 3.0f;
+    const auto stat = [&](std::string_view name, StringW value, int row, int column, float fontSize = 4.6f) {
+        const float x = column * columnWidth;
+        const float y = top - 13.0f - row * 13.0f;
+        resultLabel(root, name, 3.25f, {x, y}, {columnWidth - 1, 5}, muted);
+        resultLabel(root, value, fontSize, {x, y - 5.7f}, {columnWidth - 1, 8}, neutral, true);
     };
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        const float x = (static_cast<float>(i) - 1.0f) * columnWidth;
-        resultLabel(root, metricNames[i], 3.15f, {x, top - 4.0f}, {columnWidth - 1, 5}, muted);
-        resultLabel(root, values[i], 5.0f, {x, top - 10.0f}, {columnWidth - 1, 8}, neutral, true);
-    }
-    if (newBest && !showComparison)
-        resultLabel(root, "New Personal Best", 3.2f, {0, -6.0f}, {width - 4, 5}, amber);
+    const bool cleared = attempt->outcome == Outcome::Cleared;
+    resultLabel(root, "Beat Journal", 4.5f, {-width / 4, top - 5.5f}, {width / 2 - 3, 7}, neutral, true);
+    resultLabel(root, newBest ? "New Personal Best" : outcomeText(*attempt), 3.25f,
+                {width / 4, top - 5.5f}, {width / 2 - 3, 6}, newBest ? amber : outcomeColor(attempt->outcome, attempt->practice));
+    stat("Accuracy", formatValue(metricValue(*attempt, Metric::Accuracy), Metric::Accuracy, 2), 0, -1, 5.1f);
+    stat("Clear Rate", formatValue(metricValue(*attempt, Metric::ClearRate), Metric::ClearRate, 2), 0, 0, 5.1f);
+    stat("Misses", integerValue(attempt->misses), 0, 1, 5.1f);
+    stat("Notes Cut", integerValue(attempt->cutNotes) + "/" + integerValue(attempt->totalNotes), 1, -1, 4.1f);
+    stat("Bad Cuts", integerValue(attempt->badCuts), 1, 0);
+    stat("Max Combo", integerValue(attempt->maxCombo), 1, 1);
+    stat("Score", integerValue(attempt->score), 2, -1, 4.1f);
+    if (cleared)
+        stat("Rank", attempt->rank.empty() ? "—" : attempt->rank, 2, 0);
+    else
+        stat("Progress", formatValue(attempt->progress, Metric::ClearRate, 1), 2, 0);
+    stat("Full Combo", attempt->fullCombo ? (*attempt->fullCombo ? "Yes" : "No") : "—", 2, 1);
+
     if (showComparison) {
         std::string context = std::string(enumLabel(metric, metrics));
         if (settings.separateNoFail && group == ComparisonGroup::NoFail)
             context += " · No Fail";
-        resultLabel(root, context, 3.0f, {-width / 4, 3.0f}, {width / 2 - 4, 5}, muted);
-        if (newBest)
-            resultLabel(root, "New Personal Best", 3.0f, {width / 4, 3.0f}, {width / 2 - 4, 5}, amber);
-        resultLabel(root, "Prev " + previous.label, 3.65f, {-width / 4, -3.0f}, {width / 2 - 4, 6}, previous.color);
-        resultLabel(root, "PB " + personalBest.label, 3.65f, {width / 4, -3.0f}, {width / 2 - 4, 6}, personalBest.color);
+        resultLabel(root, context, 3.4f, {0, top - 53.0f}, {width - 6, 5}, muted);
+        resultLabel(root, "Previous  " + previous.label, 3.75f,
+                    {-width / 4, top - 59.0f}, {width / 2 - 4, 6}, previous.color);
+        resultLabel(root, "Best  " + personalBest.label, 3.75f,
+                    {width / 4, top - 59.0f}, {width / 2 - 4, 6}, personalBest.color);
 
         const auto& last = *comparisons.previous;
         const auto number = [](std::optional<int> value) -> std::optional<double> {
@@ -995,15 +982,17 @@ void renderResults(ResultsViewController* controller) {
         const auto cuts = deltaText(number(attempt->cutNotes), number(last.cutNotes), Metric::Score);
         const auto misses = relativeDelta(*attempt, comparisons.previous, Metric::Misses);
         const auto combo = deltaText(number(attempt->maxCombo), number(last.maxCombo), Metric::Score);
-        resultLabel(root, "Since previous run", 2.8f, {0, -9.0f}, {width - 4, 4.5f}, muted);
-        resultLabel(root, "Cuts " + cuts.label, 3.4f, {-columnWidth, -15.0f}, {columnWidth - 1, 5}, cuts.color);
-        resultLabel(root, "Misses " + misses.label, 3.4f, {0, -15.0f}, {columnWidth - 1, 5}, misses.color);
-        resultLabel(root, "Combo " + combo.label, 3.4f, {columnWidth, -15.0f}, {columnWidth - 1, 5}, combo.color);
+        resultLabel(root, "Since previous run", 3.2f, {0, top - 67.0f}, {width - 6, 5}, muted);
+        resultLabel(root, "Cuts " + cuts.label, 3.5f, {-columnWidth, top - 74.0f}, {columnWidth - 1, 6}, cuts.color);
+        resultLabel(root, "Misses " + misses.label, 3.5f, {0, top - 74.0f}, {columnWidth - 1, 6}, misses.color);
+        resultLabel(root, "Combo " + combo.label, 3.5f, {columnWidth, top - 74.0f}, {columnWidth - 1, 6}, combo.color);
     }
 
     auto bounds = root->get_rect();
-    logger.info("Rendered results on an unmasked canvas (outcome {}, comparison {}, PB {}, size {} x {})",
-                static_cast<int>(attempt->outcome), showComparison, newBest, bounds.width, bounds.height);
+    const auto position = root->get_position();
+    logger.info("Rendered right-side results (outcome {}, comparison {}, PB {}, size {} x {}, position {}, {}, {})",
+                static_cast<int>(attempt->outcome), showComparison, newBest, bounds.width, bounds.height,
+                position.x, position.y, position.z);
 }
 
 MAKE_HOOK_MATCH(BJ_ResultsActivated, &ResultsViewController::DidActivate, void, ResultsViewController* self,
